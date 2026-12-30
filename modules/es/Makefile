@@ -27,4 +27,10 @@ VIRTUALADDR		:= 0x20100000
 PHYSADDR		:= 0x139F0000
 STACKSIZE		:= 0x4000
 
+#ES only takes over the start of the system when the kernel stays in control, see the option in kernel/Makefile
+CHAINLOAD		?= 1
+ifeq ($(CHAINLOAD),0)
+CFLAGS			+= -DNO_CHAINLOAD
+endif
+
 include $(SDKDIR)/modules.mk
