@@ -14,6 +14,7 @@
 #include <ios/gecko.h>
 #include <ios/errno.h>
 #include <ios/module.h>
+#include <ios/printk.h>
 
 #include "core/defines.h"
 #include "core/iosElf.h"
@@ -712,6 +713,17 @@ restore_and_return:
 	return ret;
 }
 
+static bool IsProcessRunning(u32 processId)
+{
+	for (u32 index = 0; index < MAX_THREADS; index++)
+	{
+		const ThreadInfo* thread = &Threads[index];
+		if (thread->ProcessId == processId && thread->ThreadState != Unset && thread->ThreadState != Dead)
+			return true;
+	}
+	return false;
+}
+
 s32 LaunchModule(const char* path)
 {
 	if (GetUID() != 0)
@@ -784,14 +796,44 @@ s32 LaunchModule(const char* path)
 	u32 noteOffset = 0;
 	for (u32 headerIndex = 0; headerIndex < headerCount; headerIndex++)
 	{
-		Elf32_Phdr* programHeader = programHeaders + headerIndex;
-		if (programHeader->p_type == PT_NOTE)
-		{
-			noteLength = programHeader->p_filesz;
-			noteOffset = programHeader->p_offset;
+		if (programHeaders[headerIndex].p_type != PT_NOTE)
 			continue;
-		}
 
+		noteLength = programHeaders[headerIndex].p_filesz;
+		noteOffset = programHeaders[headerIndex].p_offset;
+	}
+
+	u32 moduleCount = 0;
+	const ModuleInfo* module = NULL;
+	if (noteLength != 0)
+	{
+		ret = SeekFD(fd, (s32)noteOffset, 0);
+		if (ret < 0)
+			goto cleanup_launch;
+
+		ret = ReadFD(fd, noteHeader, noteLength);
+		if (ret != (s32)noteLength)
+			goto cleanup_launch;
+
+		moduleCount = noteHeader->n_descsz / sizeof(ModuleInfo);
+		module = (ModuleInfo*)(((u32)noteHeader) + sizeof(Elf32_Nhdr) + ((noteHeader->n_namesz + 3) & ~3u));
+	}
+
+	//IOS reads the note after the module is in memory, but StarStruck can already have its own version of the module.
+	//they use the same memory, so this one has to stay on the nand
+	for (u32 index = 0; index < moduleCount; index++)
+	{
+		if (!IsProcessRunning(module[index].UserId))
+			continue;
+
+		printk("process %u is already running, skipping %s\n", module[index].UserId, path);
+		ret = 0;
+		goto cleanup_launch;
+	}
+
+	for (u32 headerIndex = 0; headerIndex < headerCount; headerIndex++)
+	{
+		Elf32_Phdr* programHeader = programHeaders + headerIndex;
 		if (programHeader->p_type != PT_LOAD || programHeader->p_vaddr == 0)
 			continue;
 
@@ -848,22 +890,7 @@ s32 LaunchModule(const char* path)
 	AhbFlushFrom(AHB_1);
 	AhbFlushTo(AHB_1);
 
-	if (noteLength == 0)
-		goto cleanup_launch;
-
-	ret = SeekFD(fd, (s32)noteOffset, 0);
-	if (ret < 0)
-		goto cleanup_launch;
-
-	ret = ReadFD(fd, noteHeader, noteLength);
-	if (ret != (s32)noteLength)
-		goto cleanup_launch;
-
-	ret = 0;
-	const u32 noteSize = noteHeader->n_descsz / sizeof(ModuleInfo);
-	const ModuleInfo* module =
-	    (ModuleInfo*)(((u32)noteHeader) + sizeof(Elf32_Nhdr) + ((noteHeader->n_namesz + 3) & ~3u));
-	for (u32 index = 0; index < noteSize; index++)
+	for (u32 index = 0; index < moduleCount; index++)
 	{
 		s32 threadId = CreateThread(module[index].EntryPoint, (void*)module[index].UserId, (u32*)module[index].StackAddress,
 		                            module[index].StackSize, module[index].Priority, 1);

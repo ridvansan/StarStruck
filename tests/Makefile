@@ -18,7 +18,7 @@ CURVE  := $(CRYPTO)/ellipticCurve
 ES     := $(ROOT)/modules/es/source
 OH1    := $(ROOT)/modules/oh1/source
 
-TESTS := bigint ecdsa rsa iosc es_syscalls es oh1
+TESTS := bigint ecdsa rsa iosc es_syscalls launch_module es oh1
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -33,6 +33,8 @@ iosc_SOURCES   := crypto/iosc_test.c $(IOSC)
 
 es_syscalls_SOURCES := kernel/es_syscalls_test.c runtime/mock_kernel.c \
                        $(addprefix $(KERNEL)/,memory/ahb.c messaging/resourceManager.c scheduler/threads.c)
+
+launch_module_SOURCES := kernel/launch_module_test.c runtime/mock_kernel.c $(KERNEL)/scheduler/threads.c
 
 # es.c is part of es/es_module.c
 es_SOURCES := $(wildcard es/*.c) runtime/switch_stack.s runtime/test_heap.c $(IOSC) $(ROOT)/core/source/fs/fs.c $(ROOT)/core/source/types.c \

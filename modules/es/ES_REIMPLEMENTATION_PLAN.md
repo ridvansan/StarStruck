@@ -57,7 +57,8 @@ These things are different on purpose, so decision 4 is not followed to the lett
 - `AddContentFinish` does not close a handle that belongs to something else.
 - `/sys/cert.sys` is only created when it does not exist, not after every error.
 - A NAND without a filesystem is not formatted. ES prints the error and goes on, where IOS stops.
-- With `CHAINLOAD=0` ES starts every module of the installed IOS, so also Nintendo's OH1 next to the one of StarStruck.
+- With `CHAINLOAD=0` ES starts the modules of the installed IOS. The kernel skips the ones StarStruck has itself (OH1), it knows them
+  by their process.
 
 An interrupted update puts the old version of a title back, unless a content changed and kept its id. IOS has the same limit,
 that is why a content that changes gets a new id.
