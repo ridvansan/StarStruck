@@ -32,6 +32,38 @@ These were decided with the maintainer and drive the whole plan:
 
 ---
 
+## Implementation status
+
+Everything below is implemented, except for what this table says. [The tests](../../tests) run the real module together with the
+real iosc code of the kernel. **Nothing ran on hardware or in an emulator yet**, so decision 3 is still open.
+
+| Phase | Source | Still open |
+|-------|--------|------------|
+| 0a, 0b | `kernel/source/crypto/`, `memory/ahb.c`, `messaging/resourceManager.c`, `scheduler/threads.c` | |
+| 1 | `es.c`, `es_types.h`, `filesystem/` | |
+| 2 | `crypto/` | `HasKoreanKey` accepts every key that is not all zeroes, the check values (`0x2010d03c`) are not known here |
+| 3, 4, 5, 6 | `tmd/`, `ticket/`, `title/`, `content/` | |
+| 7 | `title_import/` | |
+| 8 | `diverify/` | `0x1f ImportBoot` returns `-1017`: a mistake there bricks a console |
+| 9, 10 | `launch/`, `ioctlv.c` | the answer to the DI ioctl `0x8e` is ignored |
+| 11 | `launch/startup.c`, only with `CHAINLOAD=0` | the chainload is still the default. `FinishBoot2Update` and the path for a kernel flavor < 3 (dead on IOS58) are left out |
+
+What a program can notice is the same as on IOS58, the bugs that belong to that have a comment that starts with `IOS bug`.
+These things are different on purpose, so decision 4 is not followed to the letter:
+
+- Memory, keys and file handles that IOS leaks are freed.
+- Reading or writing behind the end of a buffer is an error: `ExportContentData` with an invalid handle, `GetSharedContents` with a
+  map that is too short, `0x41`/`0x42` with a list that is too short, and everything that needs the active TMD when there is none.
+- `AddContentFinish` does not close a handle that belongs to something else.
+- `/sys/cert.sys` is only created when it does not exist, not after every error.
+- A NAND without a filesystem is not formatted. ES prints the error and goes on, where IOS stops.
+- With `CHAINLOAD=0` ES starts every module of the installed IOS, so also Nintendo's OH1 next to the one of StarStruck.
+
+An interrupted update puts the old version of a title back, unless a content changed and kept its id. IOS has the same limit,
+that is why a content that changes gets a new id.
+
+---
+
 ## RE status summary
 
 The ES module is **almost fully reverse-engineered**. All ~130 ES functions decompile and the control flow is understood; a

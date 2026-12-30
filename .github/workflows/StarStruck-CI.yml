@@ -31,3 +31,7 @@ jobs:
       - name: Build
         run: |
           make
+
+      - name: Test
+        run: |
+          make -C tests -j2

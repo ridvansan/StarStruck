@@ -13,3 +13,9 @@ This would allow certain modules to be able to be replaced by others.
   
 Please feel free to add code to fill in gaps in the functionality.  
 As it stands, it's useful for low-level system access as it allows the PPC to have full access to the Wii's hardware.  
+
+Building & testing
+===
+
+`make` builds everything with devkitARM and devkitPPC. The result starts HBC, with `make CHAINLOAD=0` StarStruck keeps running and ES starts the system.  
+`make -C tests` runs the tests of the crypto code and ES on the build machine, that also needs a C compiler and Python 3.  
