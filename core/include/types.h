@@ -61,6 +61,7 @@ typedef u32 size_t;
 #define LLONG_MAX              0x7fffffffffffffffLL
 #define ULLONG_MAX             0xffffffffffffffffULL
 
+#define UNUSED                 __attribute__((unused))
 #define ARRAY_LENGTH(array)    (sizeof(array) / sizeof((array)[0]))
 
 #define CHECK_SIZE(Type, Size) StaticAssert(sizeof(Type) == Size, #Type " must be " #Size " bytes")

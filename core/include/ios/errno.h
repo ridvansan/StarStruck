@@ -36,6 +36,7 @@
 #define IOS_SHORT_READ            -1009 // Short read
 #define IOS_EIO                   -1010 // Write failure
 
+#define ES_INVALID_KEY_TYPE       -1005 // Unknown kind of key in a certificate
 #define ES_INVALID_SIGNATURE_TYPE -1012
 #define ES_FD_EXHAUSTED           -1016 // Max of 3 ES handles exceeded
 #define ES_EINVAL                 -1017 // Invalid argument
@@ -46,6 +47,13 @@
 #define ES_UNKNOWN_ISSUER         -1027
 #define ES_NO_TICKET              -1028
 #define ES_INVALID_TICKET         -1029
+#define ES_BOOT2_TOO_OLD          -1031 // The IOS needs a newer boot2
+#define ES_NO_KOREAN_KEY          -1032
+#define ES_TICKET_EXPIRED         -1033 // A limit of the ticket is reached
+#define ES_EMPTY_KOREAN_KEY       -1034 // The Korean key is all zeroes
+#define ES_VERSION_DOWNGRADE      -1035 // A newer version of the title is installed
+#define ES_REQUIRED_IOS_MISSING   -1036 // There is no ticket for the IOS that the title needs
+#define ES_REQUIRED_IOS_BROKEN    -1037 // The IOS that the title needs misses contents
 
 #define IOSC_EACCES               -2000
 #define IOSC_EEXIST               -2001

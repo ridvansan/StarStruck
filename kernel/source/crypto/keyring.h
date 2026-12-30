@@ -13,28 +13,8 @@
 #define __KEYRING_H__
 
 #include <types.h>
+#include <ios/keyring.h>
 #include "crypto/sha.h"
-
-typedef enum
-{
-	PrivateKey = 0,
-	PublicKey = 1,
-	PublicAndPrivateKey = 2,
-	Other = 3
-} KeyType;
-
-typedef enum
-{
-	AES_128 = 0,
-	HMAC = 1,
-	RSA_2048 = 2,
-	RSA_4096 = 3,
-	ECC_233 = 4,
-	UNKNOWN1 = 5,
-	UNKNOWN2 = 6
-} KeySubtype;
-
-#define RSA4096_ROOTKEY 0x0FFFFFFF
 
 typedef struct
 {
