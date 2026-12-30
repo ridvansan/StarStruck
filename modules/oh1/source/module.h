@@ -16,12 +16,10 @@ IOS. oh1 - usb ohci implementation in ios
 
 #include "communications.h"
 
-#define MASK_PTR(ptr, mask)         ((void*)((u32)ptr & (mask)))
-#define PTR_WITH_BITS(ptr, bits)    ((void*)((u32)ptr | (bits)))
-#define PADDED4_SIZEOF(type)        (((sizeof(type) + 3) / 4) * 4)
+#define MASK_PTR(ptr, mask)      ((void*)((u32)ptr & (mask)))
+#define PTR_WITH_BITS(ptr, bits) ((void*)((u32)ptr | (bits)))
+#define PADDED4_SIZEOF(type)     (((sizeof(type) + 3) / 4) * 4)
 
-#define OH1_STATE_DEVICE_QUERIED    (1 << 0)
-#define OH1_STATE_PROCESSING_EVENTS (1 << 1)
 typedef struct
 {
 	volatile OhciRegs* HardwareRegisters;
@@ -34,7 +32,7 @@ typedef struct
 	u32 TimerQueueBuffer;
 	u8 DeviceEvent;
 	u8 NumberOfDownstreamPorts;
-	u32 State;
+	u32 Unused; /* The state of the driver in IOS, see WorkerThread */
 	u8 AHBDevice;
 	u8 AHBDeviceToFlush;
 } OH1ModuleControl;
@@ -49,7 +47,7 @@ CHECK_OFFSET(OH1ModuleControl, 0x18, QueueId);
 CHECK_OFFSET(OH1ModuleControl, 0x1C, TimerQueueBuffer);
 CHECK_OFFSET(OH1ModuleControl, 0x20, DeviceEvent);
 CHECK_OFFSET(OH1ModuleControl, 0x21, NumberOfDownstreamPorts);
-CHECK_OFFSET(OH1ModuleControl, 0x24, State);
+CHECK_OFFSET(OH1ModuleControl, 0x24, Unused);
 CHECK_OFFSET(OH1ModuleControl, 0x28, AHBDevice);
 CHECK_OFFSET(OH1ModuleControl, 0x29, AHBDeviceToFlush);
 
@@ -58,9 +56,8 @@ int QueryModuleDevices(OH1ModuleControl* module);
 int SleepModule(OH1ModuleControl* module, u32 timeout);
 int ProcessControlMessage(OH1ModuleControl* module, IpcMessage* ipcMessage);
 int ProcessInterruptBlockMessage(OH1ModuleControl* module, IpcMessage* ipcMessage);
-void CloseEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint);
-void DisableEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint);
-void ResumeEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint);
+void CloseEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint, s32 error);
+void ResumeEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint, bool isStalled);
 int SuspendDevice(OH1ModuleControl* module, u8 port);
 int ResumeDevice(OH1ModuleControl* module, u8 port);
 void HandleStatusChange(OH1ModuleControl* module, int /*unused*/);

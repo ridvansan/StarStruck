@@ -266,7 +266,8 @@ static int ProcessEvents(OH1ModuleControl* module)
 	int result;
 	const IpcRequest* request;
 
-	module->State |= OH1_STATE_PROCESSING_EVENTS;
+	/* This enables the interrupt for the ports too */
+	HandleStatusChange(module, 0);
 	do
 	{
 		result = OSReceiveMessage(_deviceQueueId, &message, 0);
@@ -308,14 +309,56 @@ static int ProcessEvents(OH1ModuleControl* module)
 	while (true);
 }
 
+static void FinishTransfer(OH1ModuleControl* module, WiiTransferDescriptor* transfer)
+{
+	IORequestPacket* ioRequest = transfer->IORequestPacket;
+	OhciEndpointDescriptor* endpoint = ioRequest->EndpointDescriptor;
+	u32 conditionCode = TD_GET(CC, swap_u32(transfer->std.dw0));
+
+	if (conditionCode == TD_CC_NOERROR)
+	{
+		u16 length = transfer->Length;
+		char* currentBuffer = swap_ptr(transfer->std.CurrentBuffer);
+		if (length != 0 && currentBuffer)
+		{
+			/* The transfer is not complete: CurrentBuffer points to the byte
+			 * after the last successfully transferred one */
+			char* lastBuffer = swap_ptr(transfer->std.LastBuffer);
+			length += (u16)((currentBuffer - lastBuffer) - 1);
+		}
+		ioRequest->Transferred += length;
+	}
+	else
+	{
+		printk("OHCI TD error 0x%x: td = %p irp = %p ed = %p\n", conditionCode, transfer, ioRequest, endpoint);
+		ioRequest->Error = conditionCode == TD_CC_STALL ? USBV0_ESTALL : USBV0_EIO;
+	}
+
+	FreeMemory(transfer);
+	ioRequest->Counter--;
+	if (ioRequest->Counter == 0)
+	{
+		OSAhbFlushFrom(module->AHBDeviceToFlush);
+		CleanupIORequest(ioRequest);
+	}
+
+	if (conditionCode != TD_CC_NOERROR)
+	{
+		/* The controller halted the endpoint, so it doesn't use the list now.
+		 * Everything that is left there was waiting for this transfer */
+		CloseEndpoint(module, endpoint, USBV0_EIO);
+		ResumeEndpoint(module, endpoint, conditionCode == TD_CC_STALL);
+	}
+}
+
+/* This thread has a higher priority than the main thread. It can't use the timer,
+ * because the main thread waits for that and for transfers in the same queue */
 static int WorkerThread(OH1ModuleControl* module)
 {
 	void* queueBuffer[4] ALIGNED(16);
 	u32 interruptStatus;
 	volatile OhciRegs* registers;
-	OhciEndpointDescriptor* endpoint;
 	WiiTransferDescriptor* lastTransfer;
-	u16 length;
 	u8 device = module->DeviceEvent;
 
 	/* TODO: the original code was declaring the queue to be 0x10 in size. This
@@ -336,7 +379,7 @@ static int WorkerThread(OH1ModuleControl* module)
 		}
 		while (ret != 0);
 
-		interruptStatus = registers->InterruptStatus;
+		interruptStatus = registers->InterruptStatus & registers->EnableInterrupts;
 		// Check WritebackDoneHead flag
 		if (interruptStatus & OHCI_INTR_WDH)
 		{
@@ -357,56 +400,8 @@ static int WorkerThread(OH1ModuleControl* module)
 			lastTransfer = swap_ptr(previousSwapped);
 			while (lastTransfer)
 			{
-				WiiTransferDescriptor* td_next;
-
-				td_next = swap_ptr(lastTransfer->std.Next);
-				IORequestPacket* ioRequest = lastTransfer->IORequestPacket;
-				ioRequest->Counter--;
-				u32 conditionCode = TD_GET(CC, swap_u32(lastTransfer->std.dw0));
-				if (conditionCode == 0)
-				{
-					length = lastTransfer->Length;
-					if (length != 0)
-					{
-						char* currentBuffer = swap_ptr(lastTransfer->std.CurrentBuffer);
-						if (currentBuffer)
-						{
-							/* The transfer is not complete: CurrentBuffer
-							 * points to the byte after the last successfully
-							 * transferred one */
-							char* lastBuffer = swap_ptr(lastTransfer->std.LastBuffer);
-							length += (u16)((currentBuffer - lastBuffer) - 1);
-						}
-						ioRequest->Transferred += length;
-					}
-
-					if (ioRequest->Counter == 0)
-					{
-						OSAhbFlushFrom(module->AHBDeviceToFlush);
-						CleanupIORequest(ioRequest);
-					}
-					FreeMemory(lastTransfer);
-				}
-				else
-				{
-					ioRequest->ErrorCount++;
-					printk("OHCI processing TD error: 0x%x\n", conditionCode);
-					printk("OHCI processing TD error for td  %p with irp %p\n", lastTransfer, ioRequest);
-					endpoint = ioRequest->EndpointDescriptor;
-					u32 dw0 = swap_u32(endpoint->dw0);
-					OhciTransferDescriptor* head = swap_ptr(endpoint->Head);
-					printk("TD error for ed  %p; ed flag = 0x%x headP = %p\n", endpoint, dw0, head);
-					printk("TD error for ed  %p\n", endpoint);
-					OSAhbFlushFrom(module->AHBDeviceToFlush);
-					OSAhbFlushTo(AHB_STARLET);
-					DisableEndpoint(module, endpoint);
-					CloseEndpoint(module, endpoint);
-					if ((u32)head & ED_H)
-					{
-						printk("OHCI ED %p halted: headP = %p\n", endpoint, head);
-						ResumeEndpoint(module, endpoint);
-					}
-				}
+				WiiTransferDescriptor* td_next = swap_ptr(lastTransfer->std.Next);
+				FinishTransfer(module, lastTransfer);
 				lastTransfer = td_next;
 			}
 			/* Setting the bit clears it */
@@ -415,11 +410,11 @@ static int WorkerThread(OH1ModuleControl* module)
 		/* Check RootHubStatusChange flag */
 		if (interruptStatus & OHCI_INTR_RHSC)
 		{
-			if ((module->State & OH1_STATE_DEVICE_QUERIED) != 0 && (module->State & OH1_STATE_PROCESSING_EVENTS) != 0)
-			{
-				OSSendMessage(module->QueueId, _statusChangeMessage, 0);
-			}
+			/* HandleStatusChange enables it again, so there is never more than
+			 * one of these messages */
+			registers->DisableInterrupts = OHCI_INTR_RHSC;
 			registers->InterruptStatus = OHCI_INTR_RHSC;
+			OSSendMessage(module->QueueId, _statusChangeMessage, 0);
 		}
 		/* Clear all other bits */
 		registers->InterruptStatus = interruptStatus & ~(OHCI_INTR_WDH | OHCI_INTR_RHSC);
@@ -540,8 +535,10 @@ int main(void)
 	regs->BulkHeadEndpoint = NULL;
 	regs->ControlHeadEndpoint = NULL;
 	regs->Hcca = module->Hcca;
-	u32 desired_interrupts = OHCI_INTR_MIE | OHCI_INTR_OC | OHCI_INTR_RHSC | OHCI_INTR_FNO | OHCI_INTR_UE |
-	                         OHCI_INTR_RD | OHCI_INTR_WDH | OHCI_INTR_SO;
+	/* The interrupt for the ports is enabled when there is something that
+	 * handles it, see ProcessEvents */
+	u32 desired_interrupts = OHCI_INTR_MIE | OHCI_INTR_OC | OHCI_INTR_FNO | OHCI_INTR_UE | OHCI_INTR_RD |
+	                         OHCI_INTR_WDH | OHCI_INTR_SO;
 	regs->InterruptStatus = desired_interrupts;
 	regs->EnableInterrupts = desired_interrupts;
 	regs->Control = OHCI_CTRL_RWC | OHCI_SET(CTRL_HCFS, OHCI_CTRL_HCFS_OPERATIONAL) | OHCI_SET(CTRL_CBSR, 3);

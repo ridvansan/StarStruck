@@ -105,15 +105,16 @@ void CleanupIORequest(IORequestPacket* ioRequest)
 	if (!ioRequest)
 		return;
 
+	s32 result = ioRequest->Error != 0 ? ioRequest->Error : ioRequest->Transferred;
 	if (ioRequest->Queue <= 0)
 	{
 		if (ioRequest->Size != 0)
 			OSDCInvalidateRange(ioRequest->MessageData, ioRequest->Size);
-		OSResourceReply(ioRequest->RequestMessage, ioRequest->Transferred);
+		OSResourceReply(ioRequest->RequestMessage, result);
 	}
 	else
 	{
-		OSSendMessage(ioRequest->Queue, (void*)(u32)ioRequest->Transferred, 0);
+		OSSendMessage(ioRequest->Queue, (void*)result, 0);
 	}
 
 	if (ioRequest->ControlMessage)

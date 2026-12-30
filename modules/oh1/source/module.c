@@ -19,8 +19,13 @@ IOS. oh1 - usb ohci implementation in ios
 #include "communications.h"
 #include "deviceManagement.h"
 
-#define OH1_TRANSFER_BASE ((void*)0x13880400)
-#define OH1_TRANSFER_SIZE (0x1000)
+#define OH1_TRANSFER_BASE   ((void*)0x13880400)
+#define OH1_TRANSFER_SIZE   (0x1000)
+/* 63 = 32 + 16 + 8 + 4 + 2 + 1, that is the number of interrupt endpoint
+ * descriptors. */
+#define INTERRUPT_ENDPOINTS 63
+#define RH_PS_CHANGES       (RH_PS_CSC | RH_PS_PESC | RH_PS_PSSC | RH_PS_OCIC | RH_PS_PRSC)
+#define ATTACH_ATTEMPTS     3
 static OhciEndpointDescriptor* _ohciInterruptEndpoints = OH1_TRANSFER_BASE;
 static USBControlMessage* _controlRequest = NULL;
 static u8 _endpointIndexes[] = { 62, 60, 56, 48, 32, 0 };
@@ -122,6 +127,8 @@ static int ResetDevice(OH1ModuleControl* module, u8 port)
 			if (module->HardwareRegisters->RootHubPortStatus[port] & RH_PS_PRSC)
 			{
 				module->HardwareRegisters->RootHubPortStatus[port] = RH_PS_PRSC;
+				/* The device has 10 ms before it has to answer */
+				SleepModule(module, 10000);
 				return IPC_SUCCESS;
 			}
 			attempts--;
@@ -130,21 +137,6 @@ static int ResetDevice(OH1ModuleControl* module, u8 port)
 		while (attempts != 0);
 	}
 	return IPC_NOTREADY;
-}
-
-static int HandleDisconnection(OH1ModuleControl*, u8 port)
-{
-	for (int deviceIndex = 1; deviceIndex < MAX_USB_DEVICES; deviceIndex++)
-	{
-		if (Devices[deviceIndex].DeviceType == DEV_TYPE_DEVICE && Devices[deviceIndex].PortIndex == port)
-		{
-			if (Devices[deviceIndex].IpcMessage != NULL)
-				OSResourceReply(Devices[deviceIndex].IpcMessage, 0);
-
-			return IPC_SUCCESS;
-		}
-	}
-	return IPC_EINVAL;
 }
 
 static void SetControlStatusRegister(OH1ModuleControl* module, u32 controlFlag, u32 commandStatus)
@@ -166,9 +158,7 @@ static OhciEndpointDescriptor* GetInterruptEndpointDescriptor(OH1ModuleControl* 
 	if (level > 5)
 		level = 5;
 
-	/* 63 = 32 + 16 + 8 + 4 + 2 + 1, that is the number of interrupt endpoint
-	 * descriptors. */
-	for (int index = _endpointIndexes[level]; index < 63; index++)
+	for (int index = _endpointIndexes[level]; index < INTERRUPT_ENDPOINTS; index++)
 	{
 		OhciEndpointDescriptor* endpointDescriptor = &module->EndpointDescriptors[index];
 		u32 dw0 = swap_u32(endpointDescriptor->dw0);
@@ -354,9 +344,8 @@ static int SendControlMessageAsync(OH1ModuleControl* module, USBControlMessage* 
 	ioRequest->RequestMessage = ipcMessage;
 	ioRequest->Queue = queueId;
 	ioRequest->Counter = 0;
-	ioRequest->ErrorCount = 0;
 	ioRequest->Transferred = 0;
-	ioRequest->Unused = 0;
+	ioRequest->Error = 0;
 	ioRequest->EndpointDescriptor = endpoint;
 	ioRequest->MessageData = controlMessage->Oh1.Data;
 	ioRequest->Size = length;
@@ -417,14 +406,17 @@ error:
 	return rc;
 }
 
+/* Waits for the end of the transfer. The result is 0, or the error */
 static int SendControlMessage(OH1ModuleControl* module, s8 deviceIndex, USBControlMessage* message)
 {
 	int rc;
-	void* receivedMessage;
+	s32 result;
 
 	rc = SendControlMessageAsync(module, message, NULL, module->TimerQueue, deviceIndex);
 	if (rc >= 0)
-		rc = OSReceiveMessage(module->TimerQueue, &receivedMessage, 0);
+		rc = OSReceiveMessage(module->TimerQueue, &result, 0);
+	if (rc >= 0 && result < 0)
+		rc = result;
 
 	return rc;
 }
@@ -522,31 +514,52 @@ static int GetDeviceDescriptor(OH1ModuleControl* module, s8 deviceIndex, s8 outp
 	return SendControlMessage(module, deviceIndex, msg);
 }
 
+static int GetConfiguration(OH1ModuleControl* module, s8 deviceIndex, UsbConfigurationDescriptor* output, u16 length)
+{
+	USBControlMessage* msg = _controlRequest;
+
+	memset(msg, 0, sizeof(*msg));
+	msg->RequestType = USB_DIR_IN;
+	msg->Request = USB_REQ_GET_DESCRIPTOR;
+	msg->Value = USB_DT_CONFIG;
+	msg->Length = swap_u16(length);
+	msg->Oh1.Data = output;
+	msg->Oh1.DeviceIndex = deviceIndex;
+	return SendControlMessage(module, deviceIndex, msg);
+}
+
+/* Sends a standard request without data */
+static int SetDeviceValue(OH1ModuleControl* module, s8 deviceIndex, u8 requestType, u8 request, u16 value, u16 index)
+{
+	USBControlMessage* msg = _controlRequest;
+
+	memset(msg, 0, sizeof(*msg));
+	msg->RequestType = requestType;
+	msg->Request = request;
+	msg->Value = swap_u16(value);
+	msg->Index = swap_u16(index);
+	return SendControlMessage(module, deviceIndex, msg);
+}
+
 static int ConfigureDevice(OH1ModuleControl* module, s8 deviceIndex, UsbDeviceDescriptor* device,
                            UsbConfigurationDescriptor* configuration)
 {
-	USBControlMessage* message;
 	UsbConfigurationDescriptor* configurationReply;
 	int rc;
 
-	memset(_controlRequest, 0, sizeof(*_controlRequest));
-	message = _controlRequest;
-	message->RequestType = USB_DIR_OUT | USB_TYPE_STANDARD;
-	message->Request = USB_REQ_SET_ADDRESS;
-	message->Value = swap_u16((u16)deviceIndex);
-	message->Length = 0;
-	message->Index = 0;
-	message->Oh1.Data = NULL;
-	message->Oh1.Endpoint = 0;
-	message->Oh1.DeviceIndex = 0;
-	rc = SendControlMessage(module, deviceIndex, message);
+	rc = SetDeviceValue(module, deviceIndex, USB_DIR_OUT | USB_TYPE_STANDARD, USB_REQ_SET_ADDRESS, (u16)deviceIndex, 0);
 	if (rc != 0)
 		return rc;
 
+	/* A device has 2 ms to start using its new address */
+	SleepModule(module, 2000);
 	SetDeviceFunctionAddress(deviceIndex);
 	rc = GetDeviceDescriptor(module, deviceIndex, deviceIndex, device);
 	if (rc != 0)
 		return rc;
+
+	if (device->MaxPacketSize0 == 0)
+		return USBV0_EIO;
 
 	SetMaxPacketSize(deviceIndex, device->MaxPacketSize0);
 	//some devices' descriptors are too big for the standard packet size
@@ -562,94 +575,215 @@ static int ConfigureDevice(OH1ModuleControl* module, s8 deviceIndex, UsbDeviceDe
 	{
 		SetDeviceClass(deviceIndex, device_class, device->DeviceSubClass, device->DeviceProtocol);
 	}
-	memset(_controlRequest, 0, sizeof(*_controlRequest));
-	message->RequestType = USB_DIR_IN;
-	message->Request = USB_REQ_GET_DESCRIPTOR;
-	message = _controlRequest;
-	message->Value = 2;
-	message->Length = 0xc00;
-	message->Index = 0;
-	message->Oh1.Data = configuration;
-	message->Oh1.Endpoint = 0;
-	message->Oh1.DeviceIndex = deviceIndex;
-	SendControlMessage(module, deviceIndex, message);
 
-	configuration->TotalLength = swap_u16(configuration->TotalLength);
+	rc = GetConfiguration(module, deviceIndex, configuration, PADDED4_SIZEOF(*configuration));
+	if (rc != 0)
+		return rc;
+
 	SetMaxPower(deviceIndex, configuration->MaxPower);
-	u16 total_length = configuration->TotalLength;
-	configurationReply = OSAlignedAllocateMemory(_moduleHeap, total_length, 32);
-	if (configurationReply)
-	{
-		memset(configurationReply, 0, total_length);
-		memset(_controlRequest, 0, sizeof(*_controlRequest));
-		message->RequestType = USB_DIR_IN;
-		message->Request = USB_REQ_GET_DESCRIPTOR;
-		message = _controlRequest;
-		message->Value = USB_DT_CONFIG;
-		message->Index = 0;
-		message->Length = swap_u16(total_length);
-		message->Oh1.Data = configurationReply;
-		message->Oh1.Endpoint = 0;
-		message->Oh1.DeviceIndex = deviceIndex;
-		rc = SendControlMessage(module, deviceIndex, message);
-		if (rc == 0)
-			rc = ParseDescriptors(module, deviceIndex, configurationReply, total_length);
+	u16 total_length = swap_u16(configuration->TotalLength);
+	if (total_length < USB_DT_CONFIG_SIZE)
+		return USBV0_EIO;
 
-		OSFreeMemory(_moduleHeap, configurationReply);
-		if (rc != 0)
-			return rc;
-	}
-	u8 conf_value = configuration->ConfigurationValue;
-	memset(_controlRequest, 0, sizeof(*_controlRequest));
-	message = _controlRequest;
-	message->RequestType = USB_DIR_OUT;
-	message->Request = USB_REQ_SET_CONFIGURATION;
-	message->Value = swap_u16(conf_value);
-	message->Index = 0;
-	message->Length = 0;
-	message->Oh1.Data = NULL;
-	message->Oh1.Endpoint = 0;
-	message->Oh1.DeviceIndex = 0;
-	SendControlMessage(module, deviceIndex, message);
+	configurationReply = OSAlignedAllocateMemory(_moduleHeap, total_length, 32);
+	if (!configurationReply)
+		return IPC_ENOMEM;
+
+	memset(configurationReply, 0, total_length);
+	rc = GetConfiguration(module, deviceIndex, configurationReply, total_length);
+	if (rc == 0)
+		rc = ParseDescriptors(module, deviceIndex, configurationReply, total_length);
+
+	OSFreeMemory(_moduleHeap, configurationReply);
+	if (rc != 0)
+		return rc;
+
+	rc = SetDeviceValue(module, deviceIndex, USB_DIR_OUT, USB_REQ_SET_CONFIGURATION, configuration->ConfigurationValue, 0);
+	if (rc != 0)
+		return rc;
+
 	u8 num_interfaces = Devices[deviceIndex].NumberOfInterfaces;
 	for (int i_interface = 0; i_interface < num_interfaces; i_interface++)
 	{
 		DeviceInterface* iface = &Devices[deviceIndex].Interfaces[i_interface];
-		u8 alternate_setting = iface->AlternateSetting;
-		if (alternate_setting == 0)
+		if (iface->AlternateSetting == 0)
 			continue;
 
-		u8 iface_num = iface->InterfaceNumber;
-		memset(_controlRequest, 0, sizeof(*_controlRequest));
-		message = _controlRequest;
-		message->RequestType = USB_RECIP_INTERFACE;
-		message->Request = USB_REQ_SET_INTERFACE;
-		message->Index = swap_u16(iface_num);
-		message->Value = swap_u16(alternate_setting);
-		message->Length = 0;
-		message->Oh1.Data = NULL;
-		message->Oh1.Endpoint = 0;
-		message->Oh1.DeviceIndex = 0;
-		rc = SendControlMessage(module, deviceIndex, message);
-		if (rc < 0)
+		rc = SetDeviceValue(module, deviceIndex, USB_RECIP_INTERFACE, USB_REQ_SET_INTERFACE,
+		                    iface->AlternateSetting, iface->InterfaceNumber);
+		if (rc != 0)
 			return rc;
 	}
 	return 0;
 }
 
-static void CloseDeviceEndpoint(OH1ModuleControl* module, s8 deviceIndex, u8 endpointIndex)
+static void DisableEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint)
 {
-	DeviceEndpoint* endp;
+	u32 dw0 = swap_u32(endpoint->dw0);
+	endpoint->dw0 = swap_u32(dw0 | ED_SKIP);
+	OSDCFlushRange(endpoint, sizeof(*endpoint));
+	OSAhbFlushTo(module->AHBDevice);
+}
 
-	endp = &Devices[deviceIndex].Endpoints[endpointIndex];
-	if (endpointIndex == 0 || endp->EndpointAddress != 0)
+/* Ends all requests of a device with the error, or with the number of bytes that
+ * were transferred when it is 0 */
+static void CancelRequests(OH1ModuleControl* module, s8 deviceIndex, s32 error)
+{
+	DeviceEndpoint* endpoints = Devices[deviceIndex].Endpoints;
+
+	for (int index = 0; index < MAX_USB_ENDPOINTS; index++)
 	{
-		OhciEndpointDescriptor* endpoint;
-		endpoint = Devices[deviceIndex].Endpoints[endpointIndex].Descriptor;
-		OSAhbFlushFrom(module->AHBDeviceToFlush);
-		OSAhbFlushTo(AHB_STARLET);
-		DisableEndpoint(module, endpoint);
-		CloseEndpoint(module, endpoint);
+		if (endpoints[index].Descriptor != NULL)
+			DisableEndpoint(module, endpoints[index].Descriptor);
+	}
+
+	/* The controller can be busy with an endpoint until the end of the frame, that
+	 * is 1 ms */
+	SleepModule(module, 2000);
+
+	DisableModuleInterrupts(module);
+	OSAhbFlushFrom(module->AHBDeviceToFlush);
+	OSAhbFlushTo(AHB_STARLET);
+	for (int index = 0; index < MAX_USB_ENDPOINTS; index++)
+	{
+		if (endpoints[index].Descriptor != NULL)
+			CloseEndpoint(module, endpoints[index].Descriptor, error);
+	}
+	EnableModuleInterrupts(module);
+}
+
+/* Takes the endpoint out of the list, the result is the new start of the list */
+static OhciEndpointDescriptor* RemoveFromList(OhciEndpointDescriptor* first, const OhciEndpointDescriptor* endpoint)
+{
+	if (first == endpoint)
+		return first != NULL ? swap_ptr(first->Next) : NULL;
+
+	for (OhciEndpointDescriptor* current = first; current != NULL; current = swap_ptr(current->Next))
+	{
+		if (current->Next == swap_ptr(endpoint))
+			current->Next = endpoint->Next;
+	}
+	return first;
+}
+
+static void ReleaseEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint)
+{
+	volatile OhciRegs* registers = module->HardwareRegisters;
+
+	/* The empty transfer at the end is the only one that is left */
+	FreeMemory(swap_ptr(endpoint->Tail));
+	if (endpoint >= module->EndpointDescriptors && endpoint < module->EndpointDescriptors + INTERRUPT_ENDPOINTS)
+	{
+		/* These always stay in the list, see GetInterruptEndpointDescriptor */
+		endpoint->dw0 = swap_u32(ED_SKIP);
+		endpoint->Head = NULL;
+		endpoint->Tail = NULL;
+		return;
+	}
+
+	registers->ControlHeadEndpoint = RemoveFromList(registers->ControlHeadEndpoint, endpoint);
+	registers->BulkHeadEndpoint = RemoveFromList(registers->BulkHeadEndpoint, endpoint);
+	RemoveFromList(module->EndpointDescriptors + _endpointIndexes[0], endpoint);
+	FreeMemory(endpoint);
+}
+
+static void ReleaseDevice(OH1ModuleControl* module, s8 deviceIndex)
+{
+	volatile OhciRegs* registers = module->HardwareRegisters;
+	OH1Device* device = &Devices[deviceIndex];
+
+	CancelRequests(module, deviceIndex, IPC_ENOENT);
+
+	/* The controller remembers where it is in the lists, so it has to stop using
+	 * them. It also keeps finished transfers for up to 2 frames */
+	u32 control = registers->Control;
+	registers->Control = control & ~(OHCI_CTRL_PLE | OHCI_CTRL_CLE | OHCI_CTRL_BLE);
+	SleepModule(module, 4000);
+
+	for (int index = 0; index < MAX_USB_ENDPOINTS; index++)
+	{
+		if (device->Endpoints[index].Descriptor != NULL)
+			ReleaseEndpoint(module, device->Endpoints[index].Descriptor);
+	}
+	memset(device, 0, sizeof(*device));
+
+	registers->ControlCurrentEndpoint = 0;
+	registers->BulkCurrentEndpoint = 0;
+	registers->Control = control;
+	registers->CommandStatus = OHCI_CS_CLF | OHCI_CS_BLF;
+}
+
+static int EnumerateDevice(OH1ModuleControl* module, u8 port)
+{
+	size_t descriptorSize = PADDED4_SIZEOF(UsbDeviceDescriptor);
+	size_t configurationSize = PADDED4_SIZEOF(UsbConfigurationDescriptor);
+
+	int rc = ResetDevice(module, port);
+	if (rc != 0)
+		return rc;
+
+	bool isLowSpeed = (module->HardwareRegisters->RootHubPortStatus[port] & RH_PS_LSDA) != 0;
+	s8 deviceIndex = GetAvailableDeviceIndex(module, port, 0, isLowSpeed);
+	if (deviceIndex == 0)
+		return IPC_EMAX;
+
+	rc = IPC_ENOMEM;
+	UsbDeviceDescriptor* device = OSAlignedAllocateMemory(_moduleHeap, descriptorSize, 32);
+	UsbConfigurationDescriptor* configuration = OSAlignedAllocateMemory(_moduleHeap, configurationSize, 32);
+	if (device && configuration)
+	{
+		memset(device, 0, descriptorSize);
+		memset(configuration, 0, configurationSize);
+		rc = ConfigureDevice(module, deviceIndex, device, configuration);
+	}
+
+	// 5 is OH0/OHCI0, 6 is OH1
+	const char* deviceName = (module->DeviceEvent == IRQ_OHCI0) ? "OH0:" : "OH1:";
+	if (rc == 0)
+	{
+		printk("%s configured USB device at port %u, vid: 0x%04x "
+		       "pid: 0x%04x\n",
+		       deviceName, port, swap_u16(device->VendorId), swap_u16(device->ProductId));
+	}
+	else
+	{
+		printk("%s unable to configure the USB device at port %u: %d\n", deviceName, port, rc);
+		ReleaseDevice(module, deviceIndex);
+	}
+
+	if (device)
+		OSFreeMemory(_moduleHeap, device);
+	if (configuration)
+		OSFreeMemory(_moduleHeap, configuration);
+	return rc;
+}
+
+static void AttachDevice(OH1ModuleControl* module, u8 port)
+{
+	volatile u32* portStatus = &module->HardwareRegisters->RootHubPortStatus[port];
+
+	for (int attempt = 0; attempt < ATTACH_ATTEMPTS && (*portStatus & RH_PS_CCS); attempt++)
+	{
+		if (EnumerateDevice(module, port) == 0)
+			return;
+	}
+
+	/* This disables the port. Otherwise the device could answer to the address of
+	 * the next device that is attached */
+	*portStatus = RH_PS_CCS;
+}
+
+static void DetachDevice(OH1ModuleControl* module, u8 port)
+{
+	for (s8 deviceIndex = 1; deviceIndex < MAX_USB_DEVICES; deviceIndex++)
+	{
+		if (Devices[deviceIndex].DeviceType != DEV_TYPE_DEVICE || Devices[deviceIndex].PortIndex != port)
+			continue;
+
+		IpcMessage* removalMessage = Devices[deviceIndex].IpcMessage;
+		ReleaseDevice(module, deviceIndex);
+		if (removalMessage != NULL)
+			OSResourceReply(removalMessage, IPC_SUCCESS);
 	}
 }
 
@@ -703,26 +837,22 @@ int InitialiseModule(OH1ModuleControl* module)
 
 int QueryModuleDevices(OH1ModuleControl* module)
 {
-	UsbDeviceDescriptor* device;
-	UsbConfigurationDescriptor* configuration;
-	s8 deviceIndex;
-	int hasSucceeded;
 	u32 rootHubDescriptionB;
-	char* deviceName;
 	u32 numberOfPorts;
 	volatile OhciRegs* registers;
 	u8 portIndex;
 	u8* downstream_ports_ptr;
 	u32 rootHubDescription;
 	u32 oldRootHubDescription;
-	int ret;
 
 	oldRootHubDescription = module->HardwareRegisters->RootHubDiscriptorA;
 	rootHubDescription = oldRootHubDescription & ~RH_A_RESERVED;
-	ret = IPC_SUCCESS;
 	_controlRequest = OSAlignedAllocateMemory(_moduleHeap, sizeof(USBControlMessage), 32);
 	if (_controlRequest == NULL)
+	{
+		DisableModuleInterrupts(module);
 		return IPC_EMAX;
+	}
 
 	numberOfPorts = module->NumberOfDownstreamPorts = rootHubDescription & RH_A_NDP;
 	downstream_ports_ptr = &module->NumberOfDownstreamPorts;
@@ -761,46 +891,11 @@ int QueryModuleDevices(OH1ModuleControl* module)
 	numberOfPorts = module->NumberOfDownstreamPorts;
 	for (portIndex = 0; portIndex < numberOfPorts; portIndex++)
 	{
-		hasSucceeded = ResetDevice(module, portIndex);
-		if (hasSucceeded != 0)
-			continue;
-
-		// Last parameter is a boolean: "LowSpeedDeviceAttached"
-		deviceIndex = GetAvailableDeviceIndex(
-		    module, portIndex, 0, (module->HardwareRegisters->RootHubPortStatus[portIndex] & RH_PS_LSDA) != 0);
-		if (deviceIndex == 0)
-		{
-			printk("No device slots available!\n");
-			break;
-		}
-
-		size_t descriptorSize = PADDED4_SIZEOF(*device);
-		device = OSAlignedAllocateMemory(_moduleHeap, descriptorSize, 32);
-		memset(device, 0, descriptorSize);
-
-		size_t configurationSize = PADDED4_SIZEOF(*configuration);
-		configuration = OSAlignedAllocateMemory(_moduleHeap, configurationSize, 32);
-		memset(configuration, 0, configurationSize);
-
-		ret = ConfigureDevice(module, deviceIndex, device, configuration);
-		if (ret == 0)
-		{
-			// 5 is OH0/OHCI0, 6 is OH1
-			deviceName = (module->DeviceEvent == IRQ_OHCI0) ? "OH0:" : "OH1:";
-			printk("%s configured USB device at port %u, vid: 0x%04x "
-			       "pid: 0x%04x\n",
-			       deviceName, portIndex, swap_u16(device->VendorId), swap_u16(device->ProductId));
-		}
-		OSFreeMemory(_moduleHeap, device);
-		OSFreeMemory(_moduleHeap, configuration);
+		/* If there is another change after this HandleStatusChange will see it */
+		registers->RootHubPortStatus[portIndex] = RH_PS_CHANGES;
+		AttachDevice(module, portIndex);
 	}
-
-	for (portIndex = 0; portIndex < numberOfPorts; portIndex++)
-		registers->RootHubPortStatus[portIndex] = RH_PS_CSC | RH_PS_PESC | RH_PS_PSSC | RH_PS_OCIC;
-
-	module->State |= OH1_STATE_DEVICE_QUERIED;
-	OSFreeMemory(_moduleHeap, _controlRequest);
-	return ret;
+	return IPC_SUCCESS;
 }
 
 int ProcessControlMessage(OH1ModuleControl* module, IpcMessage* ipcMessage)
@@ -914,9 +1009,8 @@ int ProcessInterruptBlockMessage(OH1ModuleControl* module, IpcMessage* ipcMessag
 	endpoint = Devices[deviceIndex].Endpoints[endpointIndex].Descriptor;
 	irp->Transferred = 0;
 	irp->Counter = 0;
-	irp->ErrorCount = 0;
+	irp->Error = 0;
 	irp->Queue = -1;
-	irp->Unused = 0;
 	irp->EndpointDescriptor = endpoint;
 	irp->RequestMessage = ipcMessage;
 	irp->MessageData = data;
@@ -979,6 +1073,10 @@ int SleepModule(OH1ModuleControl* module, u32 timeout)
 	int rc;
 	void* message;
 
+	/* A timer without a timeout never sends its message */
+	if (timeout == 0)
+		return IPC_SUCCESS;
+
 	rc = OSRestartTimer(module->Timer, timeout, 0);
 	if (rc < 0)
 	{
@@ -994,27 +1092,25 @@ int SleepModule(OH1ModuleControl* module, u32 timeout)
 
 void HandleStatusChange(OH1ModuleControl* module, int /*unused*/)
 {
-	volatile OhciRegs* regs;
-	regs = module->HardwareRegisters;
-	regs->DisableInterrupts = OHCI_INTR_RHSC;
+	volatile OhciRegs* regs = module->HardwareRegisters;
 
 	for (u8 portIndex = 0; portIndex < module->NumberOfDownstreamPorts; portIndex++)
 	{
-		/* Nothing to do if the connection status didn't change */
-		if (!(regs->RootHubPortStatus[portIndex] & RH_PS_CSC))
+		/* Clear the changes before looking at the port, a change after this gives
+		 * a new interrupt */
+		u32 changes = regs->RootHubPortStatus[portIndex] & RH_PS_CHANGES;
+		regs->RootHubPortStatus[portIndex] = changes;
+		if (!(changes & RH_PS_CSC))
 			continue;
 
+		/* There can be another device now, even when the port is connected */
+		DetachDevice(module, portIndex);
 		if (regs->RootHubPortStatus[portIndex] & RH_PS_CCS)
 		{
-			regs->RootHubPortStatus[portIndex] = RH_PS_PPS;
-			ResetDevice(module, portIndex);
+			/* The connection has to be stable for 100 ms */
+			SleepModule(module, 100000);
+			AttachDevice(module, portIndex);
 		}
-		else
-		{
-			HandleDisconnection(module, portIndex);
-		}
-		// ConnectStatusChange and PortEnableStatusChange
-		regs->RootHubPortStatus[portIndex] = RH_PS_PESC | RH_PS_CSC;
 	}
 	regs->EnableInterrupts = OHCI_INTR_RHSC;
 }
@@ -1046,14 +1142,27 @@ int ResumeDevice(OH1ModuleControl* module, u8 port)
 		return IPC_EINVAL;
 
 	regs = module->HardwareRegisters;
-	if ((regs->RootHubPortStatus[port] & RH_PS_PSS) &&
-	    (regs->RootHubPortStatus[port] = RH_PS_POCI, (regs->RootHubPortStatus[port] & RH_PS_PSS) != 0))
-		return IPC_UNKNOWN;
+	if (!(regs->RootHubPortStatus[port] & RH_PS_PSS))
+		return IPC_SUCCESS;
 
-	return IPC_SUCCESS;
+	// ClearSuspendStatus, the controller needs 20 ms to wake the device up
+	regs->RootHubPortStatus[port] = RH_PS_POCI;
+	for (int attempts = 10; attempts > 0; attempts--)
+	{
+		SleepModule(module, 10000);
+		if (!(regs->RootHubPortStatus[port] & RH_PS_PSS))
+		{
+			/* And the device has 10 ms before it has to answer */
+			SleepModule(module, 10000);
+			return IPC_SUCCESS;
+		}
+	}
+	return IPC_UNKNOWN;
 }
 
-void CloseEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint)
+/* Ends the requests that wait for this endpoint, see CancelRequests. The controller
+ * may not use the endpoint now */
+void CloseEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint, s32 error)
 {
 	WiiTransferDescriptor* head;
 	WiiTransferDescriptor* tail;
@@ -1070,6 +1179,8 @@ void CloseEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint)
 		{
 			IORequestPacket* ioRequest = head->IORequestPacket;
 			ioRequest->Counter--;
+			if (ioRequest->Error == 0)
+				ioRequest->Error = error;
 			endpoint->Head = head->std.Next;
 			OSDCFlushRange(endpoint, sizeof(*endpoint));
 			FreeMemory(head);
@@ -1084,18 +1195,11 @@ void CloseEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint)
 	}
 }
 
-void DisableEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint)
+/* Lets a halted endpoint go on. After a stall the device starts again with the
+ * first data toggle, after another error it still expects the same one */
+void ResumeEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint, bool isStalled)
 {
-	u32 dw0 = swap_u32(endpoint->dw0);
-	endpoint->dw0 = swap_u32(dw0 | ED_SKIP);
-	OSDCFlushRange(endpoint, sizeof(*endpoint));
-	OSAhbFlushTo(module->AHBDevice);
-	SleepModule(module, 1000);
-}
-
-void ResumeEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint)
-{
-	void* td = MASK_PTR(swap_ptr(endpoint->Head), ~(ED_H | ED_C));
+	void* td = MASK_PTR(swap_ptr(endpoint->Head), isStalled ? ~(ED_H | ED_C) : ~ED_H);
 	endpoint->Head = swap_ptr(td);
 	OSDCFlushRange(endpoint, sizeof(*endpoint));
 	OSAhbFlushTo(module->AHBDevice);
@@ -1104,8 +1208,10 @@ void ResumeEndpoint(OH1ModuleControl* module, OhciEndpointDescriptor* endpoint)
 
 void CloseDevice(OH1ModuleControl* module, s8 deviceIndex)
 {
-	for (u8 descriptorIndex = 0; descriptorIndex < MAX_USB_ENDPOINTS; descriptorIndex++)
-	{
-		CloseDeviceEndpoint(module, deviceIndex, descriptorIndex);
-	}
+	IpcMessage* removalMessage = Devices[deviceIndex].IpcMessage;
+
+	CancelRequests(module, deviceIndex, 0);
+	Devices[deviceIndex].IpcMessage = NULL;
+	if (removalMessage != NULL)
+		OSResourceReply(removalMessage, IPC_ENOENT);
 }
