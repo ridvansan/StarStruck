@@ -16,8 +16,9 @@ KERNEL := $(ROOT)/kernel/source
 CRYPTO := $(KERNEL)/crypto
 CURVE  := $(CRYPTO)/ellipticCurve
 ES     := $(ROOT)/modules/es/source
+OH1    := $(ROOT)/modules/oh1/source
 
-TESTS := bigint ecdsa rsa iosc es_syscalls es
+TESTS := bigint ecdsa rsa iosc es_syscalls es oh1
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -34,27 +35,38 @@ es_syscalls_SOURCES := kernel/es_syscalls_test.c runtime/mock_kernel.c \
                        $(addprefix $(KERNEL)/,memory/ahb.c messaging/resourceManager.c scheduler/threads.c)
 
 # es.c is part of es/es_module.c
-es_SOURCES := $(wildcard es/*.c) es/switch_stack.s runtime/test_heap.c $(IOSC) $(ROOT)/core/source/fs/fs.c $(ROOT)/core/source/types.c \
+es_SOURCES := $(wildcard es/*.c) runtime/switch_stack.s runtime/test_heap.c $(IOSC) $(ROOT)/core/source/fs/fs.c $(ROOT)/core/source/types.c \
               $(filter-out $(ES)/es.c,$(shell find $(ES) -name '*.c'))
 es_PARTS   := device titles power tickets contents keys launch memory
 es_CFLAGS  := -iquote $(ES) -Wl,--wrap=RootKeyModulus,--wrap=RSA_VerifyHash
 
+# oh1.c is part of oh1/oh1_module.c
+oh1_SOURCES := $(wildcard oh1/*.c) runtime/switch_stack.s runtime/test_heap.c $(ROOT)/core/source/ios/printk.c \
+               $(filter-out $(OH1)/oh1.c,$(wildcard $(OH1)/*.c))
+oh1_PARTS   := start transfers ports hotplug devices descriptors memory interruptions
+oh1_CFLAGS  := -iquote $(OH1)
+
 TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
-HEADERS     := $(wildcard runtime/*.h) $(shell find es $(ES) $(KERNEL) $(ROOT)/core/include -name '*.h')
+HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 $(ES) $(OH1) $(KERNEL) $(ROOT)/core/include -name '*.h')
 
-# es is split into parts, so that make -j can run them at the same time
-ES_TESTS := $(addprefix es_,$(es_PARTS))
+# These are split into parts, so that make -j can run them at the same time
+ES_TESTS  := $(addprefix es_,$(es_PARTS))
+OH1_TESTS := $(addprefix oh1_,$(oh1_PARTS))
 
-.PHONY: all clean $(TESTS) $(ES_TESTS)
+.PHONY: all clean $(TESTS) $(ES_TESTS) $(OH1_TESTS)
 
 all: $(TESTS)
 
-$(filter-out es,$(TESTS)): %: $(BUILD)/%.elf $(BUILD)/armsim
+$(filter-out es oh1,$(TESTS)): %: $(BUILD)/%.elf $(BUILD)/armsim
 	@$(BUILD)/armsim $<
 
 es: $(ES_TESTS)
+oh1: $(OH1_TESTS)
 
 $(ES_TESTS): es_%: $(BUILD)/es.elf $(BUILD)/armsim
+	@$(BUILD)/armsim $< $*
+
+$(OH1_TESTS): oh1_%: $(BUILD)/oh1.elf $(BUILD)/armsim
 	@$(BUILD)/armsim $< $*
 
 $(BUILD):

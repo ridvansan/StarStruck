@@ -25,6 +25,15 @@
 // the registers of the hardware are just memory here, a test can look at what was written
 #define REGISTERS_START  0x0D000000u
 #define REGISTERS_SIZE   0x00900000u
+// the memory of the kernel for the usb modules
+#define USB_MEMORY_START 0x13870000u
+#define USB_MEMORY_SIZE  0x00030000u
+// The usb controller of /dev/usb/oh1 is different: most of its registers set or clear bits. A test that plays the controller uses
+// the second address, there they are just memory. A port that has to resume is marked behind the registers
+#define OHCI_REGISTERS   0x0D060000u
+#define OHCI_SIZE        0x00000200u
+#define OHCI_CONTROLLER  0x0D068000u
+#define OHCI_RESUME      (OHCI_CONTROLLER + OHCI_SIZE)
 #define MAX_INSTRUCTIONS 20000000000ull
 
 enum
@@ -46,6 +55,7 @@ enum
 
 static uint8_t memory[MEMORY_SIZE];
 static uint8_t registers[REGISTERS_SIZE];
+static uint8_t usbMemory[USB_MEMORY_SIZE];
 static uint32_t regs[16];
 static bool flagN, flagZ, flagC, flagV, thumb;
 static uint32_t instructionAddress;
@@ -70,8 +80,16 @@ static uint8_t* Access(uint32_t address, uint32_t size)
 {
 	if ((address & (size - 1)) != 0)
 		Fail("unaligned %u byte access to 0x%08x", size, address);
+	if (address >= OHCI_REGISTERS && address < OHCI_REGISTERS + OHCI_SIZE)
+	{
+		if (size != 4)
+			Fail("%u byte access to the usb register 0x%08x", size, address);
+		address += OHCI_CONTROLLER - OHCI_REGISTERS;
+	}
 	if (address >= REGISTERS_START && address < REGISTERS_START + REGISTERS_SIZE)
 		return &registers[address - REGISTERS_START];
+	if (address >= USB_MEMORY_START && address < USB_MEMORY_START + USB_MEMORY_SIZE)
+		return &usbMemory[address - USB_MEMORY_START];
 	// the first page is left out to catch NULL pointers
 	if (address < 0x1000 || address >= MEMORY_SIZE)
 		Fail("access to 0x%08x", address);
@@ -95,13 +113,69 @@ static uint32_t Load8(uint32_t address)
 	return *Access(address, 1);
 }
 
+static uint32_t ChangeOhciRegister(uint32_t address, uint32_t value);
+
 static void Store32(uint32_t address, uint32_t value)
 {
+	if (address >= OHCI_REGISTERS && address < OHCI_REGISTERS + OHCI_SIZE)
+		value = ChangeOhciRegister(address, value);
+
 	uint8_t* bytes = Access(address, 4);
 	bytes[0] = (uint8_t)(value >> 24);
 	bytes[1] = (uint8_t)(value >> 16);
 	bytes[2] = (uint8_t)(value >> 8);
 	bytes[3] = (uint8_t)value;
+}
+
+// The new content of a register of the usb controller after writing the value, see chapter 7 of the OHCI specification
+static uint32_t ChangeOhciRegister(uint32_t address, uint32_t value)
+{
+	enum
+	{
+		CommandStatus = 0x08,
+		InterruptStatus = 0x0C,
+		InterruptEnable = 0x10,
+		InterruptDisable = 0x14,
+		PortStatus = 0x54,
+
+		PortConnected = 0x01,
+		PortEnabled = 0x02,
+		PortSuspended = 0x04,
+		PortResume = 0x08,
+		PortReset = 0x10,
+		PortPower = 0x100,
+		PortConnectChange = 0x10000,
+		PortChanges = 0x1F0000,
+	};
+
+	const uint32_t offset = address - OHCI_REGISTERS;
+	uint32_t content = Load32(address);
+
+	switch (offset)
+	{
+		case CommandStatus:
+			return content | value;
+		case InterruptStatus:
+			return content & ~value;
+		case InterruptEnable:
+		case InterruptDisable:
+			// both show the same mask
+			content = offset == InterruptEnable ? content | value : content & ~value;
+			Store32(OHCI_CONTROLLER + (offset ^ InterruptEnable ^ InterruptDisable), content);
+			return content;
+		default:
+			if (offset < PortStatus)
+				return value;
+	}
+
+	content &= ~(value & PortChanges);
+	if (value & PortConnected)
+		content &= ~(uint32_t)PortEnabled;
+	if ((value & PortResume) && (content & PortSuspended))
+		Store32(OHCI_RESUME + offset - PortStatus, 1);
+	if (value & (PortEnabled | PortSuspended | PortReset))
+		content |= content & PortConnected ? value & (PortEnabled | PortSuspended | PortReset) : PortConnectChange;
+	return content | (value & PortPower);
 }
 
 static void Store16(uint32_t address, uint32_t value)
