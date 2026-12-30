@@ -273,8 +273,6 @@ void kernel_main(void)
 	printk("$IOSVersion: IOSP: %s %s 64M $", __DATE__, __TIME__);
 	SetThreadPriority(0, 0);
 	SetThreadPriority(IpcHandlerThreadId, 0x5C);
-	u32 vector;
-	FRESULT fres = 0;
 
 	//wait for boot2 init to have worked
 	//the init loads boot2 which can block the main thread.
@@ -292,6 +290,9 @@ void kernel_main(void)
 	while (true)
 		YieldThread();
 #else
+	u32 vector;
+	FRESULT fres = 0;
+
 	while (boot2_init() < 0) YieldThread();
 
 	/*while (1)
