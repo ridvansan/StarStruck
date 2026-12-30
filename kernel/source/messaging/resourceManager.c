@@ -10,15 +10,19 @@
 
 #include <string.h>
 #include <ios/errno.h>
+#include <ios/processor.h>
 
 #include "core/defines.h"
+#include "core/hollywood.h"
 #include "crypto/aes.h"
 #include "crypto/sha.h"
 #include "interrupt/irq.h"
 #include "memory/memory.h"
+#include "messaging/ipc.h"
 #include "messaging/resourceManager.h"
 #include "filedesc/filedesc_types.h"
 
+// which device names the ppc can open. A name is allowed when the bit of its hash is set, see GetPpcAccessRights
 static u8 hashTable[0x10] = { 0 };
 static u32 hashTableSalt = 0;
 static u32 hashTableCount = 0;
@@ -26,13 +30,59 @@ ResourceManager ResourceManagers[MAX_RESOURCES] SRAM_BSS;
 
 u32 GetPpcAccessRights(const char* resourcePath)
 {
+	if (hashTableCount == 0)
+		return 1;
+
 	u32 salt = hashTableSalt;
 	for (; *resourcePath != '\0'; resourcePath++)
 		salt = salt ^ (((salt * 128) + (u32)(*resourcePath)) + (salt >> 5));
 
-	u32 hashIndex = salt % hashTableCount;
-	return ((hashTableCount == 0) || (1 << hashTable[hashIndex] & salt) != 0) ? 1 : 0;
+	return (1 << hashTable[salt % hashTableCount] & salt) != 0 ? 1 : 0;
 }
+
+#ifndef MIOS
+static u32 ReadBits(const u8* data, u32 position, u32 count)
+{
+	u32 value = 0;
+	for (u32 bit = 0; bit < count; bit++, position++) value |= (u32)(data[position / 8] >> (position % 8) & 1) << bit;
+
+	return value;
+}
+
+// Limits what the ppc can open. rights are the IPC_RIGHTS_SIZE bytes of the tmd of a disc: 12 bits salt, 4 bits count, then a 5 bit
+// table entry for every count, lowest bit first. This can only be done once, except when count is 0 (everything is allowed)
+s32 SetIpcAccessRights(const u8* rights)
+{
+	const u32 interrupts = DisableInterrupts();
+	s32 ret = IPC_SUCCESS;
+
+	if (CurrentThread->ProcessId != ESId)
+	{
+		ret = IPC_EACCES;
+		goto returnSetIpcAccessRights;
+	}
+
+	if (hashTableCount != 0 || CheckMemoryPointer(rights, IPC_RIGHTS_SIZE, 3, CurrentThread->ProcessId, 0) != 0)
+	{
+		ret = IPC_EINVAL;
+		goto returnSetIpcAccessRights;
+	}
+
+	const u32 salt = ReadBits(rights, 0, 12);
+	hashTableSalt = ~salt << 16 | salt;
+	hashTableCount = ReadBits(rights, 12, 4);
+	for (u32 index = 0; index < hashTableCount; index++) hashTable[index] = (u8)ReadBits(rights, 16 + index * 5, 5);
+
+	for (u32 index = 0; index < MAX_RESOURCES; index++)
+		ResourceManagers[index].PpcHasAccessRights = GetPpcAccessRights(ResourceManagers[index].DevicePath);
+
+	write32(HW_IPC_ARMCTRL, IPC_ARM_IX1 | IPC_ARM_IX2 | IPC_ARM_Y2);
+
+returnSetIpcAccessRights:
+	RestoreInterrupts(interrupts);
+	return ret;
+}
+#endif
 
 s32 RegisterResourceManager(const char* devicePath, const s32 queueid)
 {

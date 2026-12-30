@@ -15,6 +15,8 @@
 
 #define MAX_RESOURCES 0x26
 #define MAX_PATHLEN   0x40
+// size of the IpcMask of a tmd
+#define IPC_RIGHTS_SIZE 12
 
 typedef struct
 {
@@ -35,5 +37,8 @@ CHECK_OFFSET(ResourceManager, 0x48, ProcessId);
 CHECK_OFFSET(ResourceManager, 0x4C, PpcHasAccessRights);
 
 s32 RegisterResourceManager(const char* devicePath, const s32 queueid);
+#ifndef MIOS
+s32 SetIpcAccessRights(const u8* rights);
+#endif
 
 #endif

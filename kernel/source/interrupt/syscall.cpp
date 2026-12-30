@@ -147,12 +147,12 @@ static const SyscallEntry syscall_handlers[] __attribute__((section(".syscalls")
 	SYSCALL_NULL,                        //0x0051
 	SYSCALL_NULL,                        //0x0052
 	SYSCALL_NULL,                        //0x0053
-	SYSCALL_NULL,                        //0x0054
+	SYSCALL(SetAhbProtection),           //0x0054
 	SYSCALL(GetCoreClock),               //0x0055
 	SYSCALL_NULL,                        //0x0056
 	SYSCALL_NULL,                        //0x0057
 	SYSCALL_NULL,                        //0x0058
-	SYSCALL_NULL,                        //0x0059
+	SYSCALL(SetIpcAccessRights),         //0x0059
 	SYSCALL(LaunchModule),               //0x005A
 	SYSCALL(IOSC_CreateObject),          //0x005B
 	SYSCALL(IOSC_DeleteObject),          //0x005C
@@ -183,8 +183,8 @@ static const SyscallEntry syscall_handlers[] __attribute__((section(".syscalls")
 	SYSCALL(IOSC_GeneratePublicKeySign), //0x0075
 	SYSCALL(IOSC_GenerateCertificate),   //0x0076
 	SYSCALL_NULL,                        //0x0077
-	SYSCALL_NULL,                        //0x0078
-	SYSCALL_NULL,                        //0x0079
+	SYSCALL(SetProcessPriorities),       //0x0078
+	SYSCALL(GetProcessPriorities),       //0x0079
 	SYSCALL_NULL,                        //0x007A
 	SYSCALL_NULL,                        //0x007B
 	SYSCALL_NULL,                        //0x007C

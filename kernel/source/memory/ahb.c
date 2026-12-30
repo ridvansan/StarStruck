@@ -10,10 +10,12 @@ Copyright (C) 2008, 2009	Hector Martin "marcan" <marcan@marcansoft.com>
 
 #include <ios/processor.h>
 #include <ios/gecko.h>
+#include <ios/errno.h>
 
 #include "core/hollywood.h"
 #include "memory/ahb.h"
 #include "interrupt/irq.h"
+#include "scheduler/threads.h"
 
 // what is this thing doing anyway?
 // and why only on reads?
@@ -222,3 +224,35 @@ void _ahb_flush_from(AHBDEV dev)
 done:
 	RestoreInterrupts(cookie);
 }
+
+#ifndef MIOS
+// Gives the ppc direct access to the hardware, or takes it away. ES does this for titles that ask for it in their tmd.
+// What the 2 memory controller registers do is unknown, the values are the ones IOS writes
+s32 SetAhbProtection(bool ppcHasAccess)
+{
+	const u32 devices = 0x80000DFE;
+	const u32 sramMirror = 0x08;
+	const u32 interrupts = DisableInterrupts();
+	s32 ret = IPC_EACCES;
+
+	if (CurrentThread->ProcessId == ESId)
+	{
+		if (ppcHasAccess)
+		{
+			set32(HW_MEMMIRR, sramMirror);
+			set32(HW_AHBPROT, devices);
+			write16(MEM_PROT_REG, 0);
+		}
+		else
+		{
+			clear32(HW_MEMMIRR, sramMirror);
+			clear32(HW_AHBPROT, devices);
+			write16(MEM_COMPAT, 0x18);
+		}
+		ret = IPC_SUCCESS;
+	}
+
+	RestoreInterrupts(interrupts);
+	return ret;
+}
+#endif

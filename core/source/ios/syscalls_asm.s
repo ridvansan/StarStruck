@@ -92,7 +92,9 @@ _SYSCALL OSGetIosVersion,			0x004D
 
 _SYSCALL OSVirtualToPhysical,		0x004F
 
+_SYSCALL OSSetAhbProtection,		0x0054
 _SYSCALL OSGetCoreClock,			0x0055
+_SYSCALL OSSetIpcAccessRights,		0x0059
 _SYSCALL OSLaunchModule,			0x005A
 
 _SYSCALL OSIOSCCreateObject,		0x005B
@@ -121,6 +123,8 @@ _SYSCALL OSIOSCGenerateKey,			0x0074
 _SYSCALL OSIOSCGeneratePublicKeySign,	0x0075
 _SYSCALL OSIOSCGenerateCertificate,	0x0076
 
+_SYSCALL OSSetProcessPriorities,	0x0078
+_SYSCALL OSGetProcessPriorities,	0x0079
 
 /* this is a special svc syscall. its the only syscall left in IOS. only used for printk too */
 .thumb

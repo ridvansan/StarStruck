@@ -22,6 +22,7 @@ Copyright (C) 2008, 2009	Hector Martin "marcan" <marcan@marcansoft.com>
 //Syscalls
 void AhbFlushFrom(AHBDEV type);
 void AhbFlushTo(AHBDEV dev);
+s32 SetAhbProtection(bool ppcHasAccess);
 
 //Internal functions
 void _ahb_flush_from(AHBDEV dev);

@@ -10,6 +10,7 @@
 
 #pragma once
 #include <types.h>
+#include <ios/process.h>
 
 #ifdef MIOS
 #define MAX_PROCESSES 4
@@ -149,5 +150,9 @@ u16 GetGID(void);
 s32 SetGID(u32 pid, u16 gid);
 
 #ifndef MIOS
+#define MAX_PROCESS_PRIORITY 0x7D
+
+s32 SetProcessPriorities(const ProcessPriority* priorities, u32 count);
+s32 GetProcessPriorities(ProcessPriority* priorities, u32 count);
 s32 LaunchModule(const char* path);
 #endif

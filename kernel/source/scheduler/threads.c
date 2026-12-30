@@ -40,6 +40,10 @@ void EndThread();
 
 u32 ProcessUID[MAX_PROCESSES] = { 0 };
 u16 ProcessGID[MAX_PROCESSES] = { 0 };
+#ifndef MIOS
+// the highest priority a thread of the process was created with
+static s32 ProcessPriorities[MAX_PROCESSES] = { 0 };
+#endif
 ThreadInfo Threads[MAX_THREADS] SRAM_DATA ALIGNED(0x10) = { 0 };
 ThreadQueue SchedulerQueue ALIGNED(0x04) = { .NextThread = &ThreadStartingState };
 ThreadInfo ThreadStartingState ALIGNED(0x04) = { .Priority = -1 };
@@ -241,6 +245,14 @@ s32 CreateThread(u32 main, void* arg, u32* stack_top, u32 stacksize, s32 priorit
 	selectedThread->Context.StackPointer = (u32)stack_top;
 #else
 	selectedThread->InitialPriority = priority;
+
+	// the kernel and ES create the first thread of a module with the process id as its argument, see LaunchModule
+	u32 processId = selectedThread->ProcessId;
+	if (processId <= ESId && (u32)arg < MAX_PROCESSES)
+		processId = (u32)arg;
+	if (priority > ProcessPriorities[processId])
+		ProcessPriorities[processId] = priority;
+
 	selectedThread->Context.LinkRegister = (u32)ThreadEndFunction;
 	selectedThread->Context.StackPointer = stack_top == NULL ? selectedThread->DefaultThreadStack : (u32)stack_top;
 #endif
@@ -595,6 +607,111 @@ restore_and_return:
 	return ret;
 }
 #ifndef MIOS
+static bool IsSystemProcess(u32 processId)
+{
+	switch (processId)
+	{
+		case KernelId:
+		case ESId:
+		case FSId:
+		case KDId:
+		case STMId:
+		case PPCBOOTId:
+			return true;
+		default:
+			return false;
+	}
+}
+
+// Moves all threads of a process to a new base priority, a thread that is below the base stays as much below it.
+// Like IOS the threads keep their place in the queue they are waiting in
+s32 SetProcessPriorities(const ProcessPriority* priorities, u32 count)
+{
+	const u32 irqState = DisableInterrupts();
+	s32 ret = IPC_SUCCESS;
+
+	if (CurrentThread->ProcessId != ESId)
+	{
+		ret = IPC_EACCES;
+		goto restore_and_return;
+	}
+
+	if (count > MAX_PROCESSES ||
+	    CheckMemoryPointer(priorities, count * sizeof(ProcessPriority), 3, CurrentThread->ProcessId, 0) != 0)
+	{
+		ret = IPC_EINVAL;
+		goto restore_and_return;
+	}
+
+	for (u32 index = 0; index < count; index++)
+	{
+		const u32 processId = priorities[index].ProcessId;
+		const s32 priority = priorities[index].Priority;
+
+		if (processId >= MAX_PROCESSES)
+			ret = IPC_EINVAL;
+		else if (IsSystemProcess(processId))
+			ret = IPC_EACCES;
+		else if ((u32)priority > MAX_PROCESS_PRIORITY)
+			ret = IPC_EINVAL;
+		if (ret != IPC_SUCCESS)
+			break;
+
+		if (priority == 0)
+			continue;
+
+		const s32 change = priority - ProcessPriorities[processId];
+		ProcessPriorities[processId] = priority;
+		for (u32 threadId = 0; threadId < MAX_THREADS; threadId++)
+		{
+			if (Threads[threadId].ThreadState == Unset || Threads[threadId].ProcessId != processId)
+				continue;
+
+			Threads[threadId].Priority += change;
+			Threads[threadId].InitialPriority += change;
+		}
+	}
+
+restore_and_return:
+	RestoreInterrupts(irqState);
+	return ret;
+}
+
+// fills in the priority of every process id in the list
+s32 GetProcessPriorities(ProcessPriority* priorities, u32 count)
+{
+	const u32 irqState = DisableInterrupts();
+	s32 ret = IPC_SUCCESS;
+
+	if (CurrentThread->ProcessId != ESId)
+	{
+		ret = IPC_EACCES;
+		goto restore_and_return;
+	}
+
+	if (count > MAX_PROCESSES ||
+	    CheckMemoryPointer(priorities, count * sizeof(ProcessPriority), 4, CurrentThread->ProcessId, 0) != 0)
+	{
+		ret = IPC_EINVAL;
+		goto restore_and_return;
+	}
+
+	for (u32 index = 0; index < count; index++)
+	{
+		if (priorities[index].ProcessId >= MAX_PROCESSES)
+		{
+			ret = IPC_EINVAL;
+			break;
+		}
+
+		priorities[index].Priority = ProcessPriorities[priorities[index].ProcessId];
+	}
+
+restore_and_return:
+	RestoreInterrupts(irqState);
+	return ret;
+}
+
 s32 LaunchModule(const char* path)
 {
 	if (GetUID() != 0)

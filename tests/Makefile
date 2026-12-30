@@ -16,7 +16,7 @@ KERNEL := $(ROOT)/kernel/source
 CRYPTO := $(KERNEL)/crypto
 CURVE  := $(CRYPTO)/ellipticCurve
 
-TESTS := bigint ecdsa rsa iosc
+TESTS := bigint ecdsa rsa iosc es_syscalls
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -27,6 +27,9 @@ rsa_SOURCES    := crypto/rsa_test.c $(CRYPTO)/bigint.c $(CRYPTO)/iosc_rsa.c $(CU
 iosc_SOURCES   := crypto/iosc_test.c crypto/mock_console.c runtime/mock_kernel.c runtime/software_engines.c \
                   $(ECC) $(CRYPTO)/iosc.c $(CRYPTO)/keyring.c \
                   $(addprefix $(CRYPTO)/iosc_,aes.c certificate.c ecdh.c hash.c prng.c publickey.c rsa.c helpers_asm.s)
+
+es_syscalls_SOURCES := kernel/es_syscalls_test.c runtime/mock_kernel.c \
+                       $(addprefix $(KERNEL)/,memory/ahb.c messaging/resourceManager.c scheduler/threads.c)
 
 TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
 HEADERS     := $(wildcard runtime/*.h) $(shell find $(KERNEL) $(ROOT)/core/include -name '*.h')

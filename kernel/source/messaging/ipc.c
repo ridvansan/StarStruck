@@ -34,15 +34,6 @@ Copyright (C) 2009		John Kelley <wiidev@kelley.ca>
 #include "boot2.h"
 #include "panic.h"
 
-// These defines are for the ARMCTRL regs
-// See http://wiibrew.org/wiki/Hardware/IPC
-#define IPC_ARM_Y1        0x01
-#define IPC_ARM_X2        0x02
-#define IPC_ARM_X1        0x04
-#define IPC_ARM_Y2        0x08
-#define IPC_ARM_IX1       0x10
-#define IPC_ARM_IX2       0x20
-
 #define IPC_PPC_X1        0x01
 #define IPC_PPC_Y2        0x02
 #define IPC_PPC_Y1        0x04
