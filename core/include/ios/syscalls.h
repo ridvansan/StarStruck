@@ -93,12 +93,25 @@ s32 OSLoadBinary(const char* path);
 s32 OSLoadKernel(const char* path, s32 suspendBroadway, u32 version);
 s32 OSLaunchKernel(const void* image, u32 version);
 s32 OSGetKernelFlavor(s16* type, s16* unk);
+s32 OSGetSecondKernelFlavor(u32* type, u16* unk);
+void OSOutputDebugPort(u8 value);
+
+// Only for DI: the hardware of the disc drive
+s32 OSAssertDiReset(void);
+s32 OSDeassertDiReset(void);
+bool OSIsDiResetAsserted(void);
+s32 OSSetDiSpinup(bool isEnabled);
+s32 OSSetDvdReadDisable(bool isDisabled);
+bool OSGetDvdReadDisable(void);
+s32 OSSetEnableAhbPi2Di(bool isEnabled);
+bool OSGetEnableAhbPi2Di(void);
 
 // Only for ES: what the ppc can use directly, which devices it can open and the priorities of the other modules
 s32 OSSetAhbProtection(bool ppcHasAccess);
 s32 OSSetIpcAccessRights(const u8* rights);
 s32 OSSetProcessPriorities(const ProcessPriority* priorities, u32 count);
 s32 OSGetProcessPriorities(ProcessPriority* priorities, u32 count);
+s32 OSSetIosVersion(u32 version);
 
 // IOSC Crypto syscalls
 s32 OSIOSCCreateObject(u32* keyHandle, u32 type, u32 subtype);

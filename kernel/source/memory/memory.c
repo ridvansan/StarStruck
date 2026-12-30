@@ -644,6 +644,16 @@ u32 GetIosVersion(void)
 	return read32(MEM1_IOSVERSION);
 }
 
+s32 SetIosVersion(u32 version)
+{
+	if (CurrentThread->ProcessId != ESId)
+		return IPC_EACCES;
+
+	write32(MEM1_IOSVERSION, version);
+	DCFlushRange((void*)MEM1_IOSVERSION, sizeof(u32));
+	return IPC_SUCCESS;
+}
+
 #endif
 
 void SetMemoryRegistryValue(u32 offset, u16 value)

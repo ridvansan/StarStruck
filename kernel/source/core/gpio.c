@@ -13,6 +13,7 @@
 
 #include "core/hollywood.h"
 #include "core/gpio.h"
+#include "interrupt/irq.h"
 
 #include "utils/utils.h"
 
@@ -83,3 +84,13 @@ void ResetGPIODevices(void)
 	//wakeup/reset all devices except some cpu stuff?
 	set32(HW_RESETS, read32(HW_RESETS) | (0x0FFFFFFF ^ (HW_RST_UNKN1 | RSTB_CPU | SRSTB_CPU)));
 }
+
+#ifndef MIOS
+// shows a value on the 8 test points of the mainboard
+void OutputDebugPort(u8 value)
+{
+	const u32 interrupts = DisableInterrupts();
+	mask32(HW_GPIO1OUT, GP_DEBUG, (u32)value << GP_DEBUG_SHIFT);
+	RestoreInterrupts(interrupts);
+}
+#endif

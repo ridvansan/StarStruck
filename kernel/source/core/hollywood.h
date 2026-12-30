@@ -46,6 +46,7 @@ Copyright (C) 2008, 2009	John Kelley <wiidev@kelley.ca>
 // and legacy DI it seems ?!?
 #define HW_EXICTRL         (HW_REG_BASE + 0x070)
 #define EXICTRL_ENABLE_EXI 1
+#define EXICTRL_AHB_PI2DI  0x10
 
 // USB controller
 #define HW_USBDBG0         (HW_REG_BASE + 0x080)
@@ -117,6 +118,8 @@ Copyright (C) 2008, 2009	John Kelley <wiidev@kelley.ca>
 #define HW_BOOT0           (HW_REG_BASE + 0x18c)
 #define HW_CLOCKS          (HW_REG_BASE + 0x190)
 #define DIFLAGS_BOOT_CODE  0x100000
+//The drive refuses the commands for dvd video discs
+#define DIFLAGS_NO_DVD     0x200000
 
 /* Hardware resets */
 #define HW_RESETS          (HW_REG_BASE + 0x194)

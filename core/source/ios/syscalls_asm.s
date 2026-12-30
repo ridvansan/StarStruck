@@ -83,17 +83,26 @@ _SYSCALL OSLoadBinary,				0x0041
 _SYSCALL OSLoadKernel,              0x0042
 _SYSCALL OSLaunchKernel,         	0x0043
 
+_SYSCALL OSAssertDiReset,			0x0044
+_SYSCALL OSDeassertDiReset,			0x0045
+_SYSCALL OSIsDiResetAsserted,		0x0046
 _SYSCALL OSGetKernelFlavor,			0x0047
-
+_SYSCALL OSGetSecondKernelFlavor,	0x0048
 _SYSCALL OSGetGDDRVendorCode,		0x0049
 _SYSCALL OSGetHollywoodId,			0x004A
 
+_SYSCALL OSSetIosVersion,			0x004C
 _SYSCALL OSGetIosVersion,			0x004D
-
+_SYSCALL OSSetDiSpinup,				0x004E
 _SYSCALL OSVirtualToPhysical,		0x004F
-
+_SYSCALL OSSetDvdReadDisable,		0x0050
+_SYSCALL OSGetDvdReadDisable,		0x0051
+_SYSCALL OSSetEnableAhbPi2Di,		0x0052
+_SYSCALL OSGetEnableAhbPi2Di,		0x0053
 _SYSCALL OSSetAhbProtection,		0x0054
 _SYSCALL OSGetCoreClock,			0x0055
+
+_SYSCALL OSOutputDebugPort,			0x0058
 _SYSCALL OSSetIpcAccessRights,		0x0059
 _SYSCALL OSLaunchModule,			0x005A
 

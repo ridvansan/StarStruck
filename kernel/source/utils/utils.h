@@ -16,5 +16,8 @@ extern bool IsWiiMode;
 
 void udelay(u32 d);
 s32 GetKernelFlavor(s16* type, s16* unk);
+#ifndef MIOS
+s32 GetSecondKernelFlavor(u32* type, u16* unk);
+#endif
 
 #endif

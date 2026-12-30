@@ -18,4 +18,4 @@ Building & testing
 ===
 
 `make` builds everything with devkitARM and devkitPPC. The result starts HBC, with `make CHAINLOAD=0` StarStruck keeps running and ES starts the system.  
-`make -C tests` runs the tests of the crypto code and ES on the build machine, that also needs a C compiler and Python 3.  
+`make -C tests` runs the tests of the kernel and the modules on the build machine, that also needs a C compiler and Python 3.  

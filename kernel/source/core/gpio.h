@@ -78,5 +78,8 @@ GP_EEP						0x00003C00
 void InitializeGPIO(void);
 void ConfigureGPIO(void);
 void ResetGPIODevices(void);
+#ifndef MIOS
+void OutputDebugPort(u8 value);
+#endif
 
 #endif

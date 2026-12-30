@@ -11,6 +11,7 @@ Copyright (C) 2008, 2009	Hector Martin "marcan" <marcan@marcansoft.com>
 #include <stdarg.h>
 #include <types.h>
 #include <vsprintf.h>
+#include <ios/errno.h>
 #include <ios/gecko.h>
 #include <ios/processor.h>
 
@@ -66,3 +67,21 @@ s32 GetKernelFlavor(s16* type, s16* unk)
 
 	return 0;
 }
+
+#ifndef MIOS
+// Always the same in every IOS, what it is for is unknown
+s32 GetSecondKernelFlavor(u32* type, u16* unk)
+{
+	s32 ret = CheckMemoryPointer(type, sizeof(u32), 4, CurrentThread->ProcessId, 0);
+	if (ret != IPC_SUCCESS)
+		return ret;
+
+	ret = CheckMemoryPointer(unk, sizeof(u16), 4, CurrentThread->ProcessId, 0);
+	if (ret != IPC_SUCCESS)
+		return ret;
+
+	*type = 1;
+	*unk = 0;
+	return IPC_SUCCESS;
+}
+#endif

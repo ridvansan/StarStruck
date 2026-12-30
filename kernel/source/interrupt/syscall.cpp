@@ -11,8 +11,10 @@
 extern "C" {
 #include <ios/gecko.h>
 
+#include "core/gpio.h"
 #include "core/hollywood.h"
 #include "interrupt/irq.h"
+#include "peripherals/discInterface.h"
 #include "scheduler/timer.h"
 #include "scheduler/threads.h"
 #include "memory/memory.h"
@@ -131,27 +133,27 @@ static const SyscallEntry syscall_handlers[] __attribute__((section(".syscalls")
 	SYSCALL(LoadBinary),                 //0x0041
 	SYSCALL(LoadKernel),                 //0x0042
 	SYSCALL(LaunchKernel),               //0x0043
-	SYSCALL_NULL,                        //0x0044
-	SYSCALL_NULL,                        //0x0045
-	SYSCALL_NULL,                        //0x0046
+	SYSCALL(AssertDiReset),              //0x0044
+	SYSCALL(DeassertDiReset),            //0x0045
+	SYSCALL(IsDiResetAsserted),          //0x0046
 	SYSCALL(GetKernelFlavor),            //0x0047
-	SYSCALL_NULL,                        //0x0048
+	SYSCALL(GetSecondKernelFlavor),      //0x0048
 	SYSCALL(GetGDDRVendorCode),          //0x0049
 	SYSCALL(GetHollywoodId),             //0x004A
 	SYSCALL_NULL,                        //0x004B
-	SYSCALL_NULL,                        //0x004C
+	SYSCALL(SetIosVersion),              //0x004C
 	SYSCALL(GetIosVersion),              //0x004D
-	SYSCALL_NULL,                        //0x004E
+	SYSCALL(SetDiSpinup),                //0x004E
 	SYSCALL(VirtualToPhysical),          //0x004F
-	SYSCALL_NULL,                        //0x0050
-	SYSCALL_NULL,                        //0x0051
-	SYSCALL_NULL,                        //0x0052
-	SYSCALL_NULL,                        //0x0053
+	SYSCALL(SetDvdReadDisable),          //0x0050
+	SYSCALL(GetDvdReadDisable),          //0x0051
+	SYSCALL(SetEnableAhbPi2Di),          //0x0052
+	SYSCALL(GetEnableAhbPi2Di),          //0x0053
 	SYSCALL(SetAhbProtection),           //0x0054
 	SYSCALL(GetCoreClock),               //0x0055
 	SYSCALL_NULL,                        //0x0056
 	SYSCALL_NULL,                        //0x0057
-	SYSCALL_NULL,                        //0x0058
+	SYSCALL(OutputDebugPort),            //0x0058
 	SYSCALL(SetIpcAccessRights),         //0x0059
 	SYSCALL(LaunchModule),               //0x005A
 	SYSCALL(IOSC_CreateObject),          //0x005B
@@ -160,7 +162,7 @@ static const SyscallEntry syscall_handlers[] __attribute__((section(".syscalls")
 	SYSCALL_NULL,                        //0x005E
 	SYSCALL(IOSC_ImportPublicKey),       //0x005F
 	SYSCALL_NULL,                        //0x0060
-	SYSCALL(IOSC_ComputeSharedKey),       //0x0061
+	SYSCALL(IOSC_ComputeSharedKey),      //0x0061
 	SYSCALL(IOSC_SetData),               //0x0062
 	SYSCALL(IOSC_GetData),               //0x0063
 	SYSCALL(IOSC_GetKeySize),            //0x0064
