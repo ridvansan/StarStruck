@@ -31,6 +31,7 @@ void ReverseWordOrder(const UInt233 srcWords, UInt233 destWords, u16 wordCount);
 void LoadUInt233(const u8* src, UInt233 out);
 void LoadUInt233Pair(const u8* src, s32 size, UInt233* out);
 void StoreUInt233(u8* dst, const UInt233 value);
+void StoreUInt233Pair(u8* dst, s32 size, const UInt233* pair);
 
 static inline bool IsZeroUInt233(const UInt233 value)
 {

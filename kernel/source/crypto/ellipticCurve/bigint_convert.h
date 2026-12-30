@@ -13,3 +13,4 @@
 #include <types.h>
 
 void LoadBigEndianNumber(u32* destWords, s32 wordCount, const u8* srcBytes, s32 byteCount);
+void StoreBigEndianNumber(u8* destBytes, s32 byteCount, const u32* srcWords, s32 wordCount);

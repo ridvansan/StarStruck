@@ -362,3 +362,16 @@ void StoreUInt233(u8* dst, const UInt233 value)
 	buffer[7] = value[7] << 0x10;
 	memcpy(dst, buffer, UINT233_NUM_BYTES);
 }
+
+// store 2 numbers as size big-endian bytes (60 for sect233r1), the inverse of LoadUInt233Pair.
+// Used for public keys (x || y) and ECDSA signatures (r || s)
+void StoreUInt233Pair(u8* dst, s32 size, const UInt233* pair)
+{
+	UInt233 words;
+	const s32 unitSize = size / 2;
+
+	ReverseWordOrder(pair[0], words, UINT233_WORDS);
+	StoreBigEndianNumber(dst, unitSize, words, UINT233_WORDS);
+	ReverseWordOrder(pair[1], words, UINT233_WORDS);
+	StoreBigEndianNumber(dst + unitSize, unitSize, words, UINT233_WORDS);
+}

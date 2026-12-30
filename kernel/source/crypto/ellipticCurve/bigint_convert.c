@@ -23,3 +23,15 @@ void LoadBigEndianNumber(u32* destWords, s32 wordCount, const u8* srcBytes, s32 
 		destWords[wordIndex] = word;
 	}
 }
+
+// the inverse of LoadBigEndianNumber. Bytes above the number are 0, words that do not fit are dropped
+void StoreBigEndianNumber(u8* destBytes, s32 byteCount, const u32* srcWords, s32 wordCount)
+{
+	s32 byteIndex = byteCount - 1;
+	for (s32 wordIndex = 0; byteIndex >= 0; wordIndex++)
+	{
+		const u32 word = wordIndex < wordCount ? srcWords[wordIndex] : 0;
+		for (u32 shift = 0; byteIndex >= 0 && shift < (sizeof(u32) * 8); shift += 8, byteIndex--)
+			destBytes[byteIndex] = (u8)(word >> shift);
+	}
+}
