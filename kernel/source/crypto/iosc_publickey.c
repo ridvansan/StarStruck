@@ -52,6 +52,29 @@ s32 ImportPublicKey(const void* keyData, const void* metadata, u32 keyHandle)
 	return IPC_SUCCESS;
 }
 
+s32 ExportPublicKey(void* keyData, void* exponent, u32 keyHandle)
+{
+	KeyType keyType = PrivateKey;
+	KeySubtype keySubtype = AES_128;
+	u32 keySize = 0;
+
+	if (keyHandle < KEYRING_CUSTOM_START_INDEX || keyHandle == RSA4096_ROOTKEY)
+		return IOSC_EACCES;
+
+	// a key that also has a private part does not leave the keyring
+	Keyring_GetKeyTypes(keyHandle, &keyType, &keySubtype);
+	if (keyType != PublicKey)
+		return IOSC_INVALID_OBJTYPE;
+
+	if (Keyring_FindKeySize(&keySize, keyHandle) != IPC_SUCCESS || Keyring_GetKey(keyHandle, keyData, keySize) != IPC_SUCCESS)
+		return IOSC_FAIL_INTERNAL;
+
+	if (exponent == NULL || (keySubtype != RSA_2048 && keySubtype != RSA_4096))
+		return IPC_SUCCESS;
+
+	return Keyring_GetKeyMetadata(keyHandle, exponent) == IPC_SUCCESS ? IPC_SUCCESS : IOSC_FAIL_INTERNAL;
+}
+
 static bool IsEccPrivateKey(KeyType keyType, KeySubtype keySubtype)
 {
 	return (keyType == PrivateKey || keyType == PublicAndPrivateKey) && keySubtype == ECC_233;

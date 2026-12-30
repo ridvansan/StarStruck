@@ -86,6 +86,117 @@ static void TestRandomNumbers(void)
 	MockCheckResources();
 }
 
+// the numbers go on, so this has to run after the tests with vectors
+static void TestGenerateRandom(void)
+{
+	static u8 random[2][20];
+	memset(random, 0, sizeof(random));
+	CHECK_EQUAL(IOSC_GenerateRandom(random[0], sizeof(random[0]) - 1), IPC_SUCCESS);
+	CHECK_EQUAL(random[0][sizeof(random[0]) - 1], 0);
+	CHECK_EQUAL(IOSC_GenerateRandom(random[1], sizeof(random[1])), IPC_SUCCESS);
+	CHECK(memcmp(random[0], random[1], sizeof(random[0]) - 1) != 0);
+	MockSetProtectedMemory(NULL, 0, &random[1][19], 1);
+	memset(random, 0, sizeof(random));
+	CHECK_EQUAL(IOSC_GenerateRandom(random[1], sizeof(random[1])), IPC_EINVAL);
+	CHECK_BYTES(random[1], random[0], sizeof(random[1]));
+	MockSetProtectedMemory(NULL, 0, NULL, 0);
+
+	MockCheckResources();
+}
+
+static void CheckExport(KeySubtype subtype, u32 size, bool hasExponent)
+{
+	static u8 key[0x200], exported[0x200 + 1];
+	static u32 exponent;
+	const u32 expectedExponent = 0x00010001;
+	const u32 handle = CreateKey(PublicKey, subtype);
+
+	for (u32 index = 0; index < size; index++) key[index] = (u8)(index * 7 + index / 0x100 + 1);
+	exponent = expectedExponent;
+	CHECK_EQUAL(IOSC_ImportPublicKey(key, &exponent, handle), IPC_SUCCESS);
+
+	memset(exported, 0xEE, sizeof(exported));
+	exponent = 0xEEEEEEEE;
+	CHECK_EQUAL(IOSC_ExportPublicKey(exported, &exponent, handle), IPC_SUCCESS);
+	CHECK_BYTES(exported, key, size);
+	CHECK_EQUAL(exported[size], 0xEE);
+	CHECK_EQUAL(exponent, hasExponent ? expectedExponent : 0xEEEEEEEE);
+
+	memset(exported, 0xEE, sizeof(exported));
+	CHECK_EQUAL(IOSC_ExportPublicKey(exported, NULL, handle), IPC_SUCCESS);
+	CHECK_BYTES(exported, key, size);
+
+	MockSetProtectedMemory(NULL, 0, &exported[size - 1], 1);
+	CHECK_EQUAL(IOSC_ExportPublicKey(exported, &exponent, handle), IPC_EINVAL);
+	MockSetProtectedMemory(NULL, 0, &exponent, sizeof(exponent));
+	CHECK_EQUAL(IOSC_ExportPublicKey(exported, &exponent, handle), IPC_EINVAL);
+	MockSetProtectedMemory(NULL, 0, NULL, 0);
+
+	MockSetProcess(DIId);
+	CHECK_EQUAL(IOSC_ExportPublicKey(exported, &exponent, handle), IOSC_EACCES);
+	MockSetProcess(ESId);
+	CHECK_EQUAL(IOSC_DeleteObject(handle), IPC_SUCCESS);
+}
+
+static void TestExportPublicKey(void)
+{
+	static u8 output[0x200];
+	const KeyType types[] = { PrivateKey, PublicAndPrivateKey };
+
+	CheckExport(ECC_233, sizeof(ECCPublicKey), false);
+	CheckExport(RSA_2048, 0x100, true);
+	CheckExport(RSA_4096, 0x200, true);
+
+	// nothing private comes out
+	memset(output, 0xEE, sizeof(output));
+	for (u32 index = 0; index < ARRAY_LENGTH(types); index++)
+	{
+		const u32 handle = CreateKey(types[index], ECC_233);
+		CHECK_EQUAL(IOSC_GenerateKey(handle), IPC_SUCCESS);
+		CHECK_EQUAL(IOSC_ExportPublicKey(output, NULL, handle), IOSC_INVALID_OBJTYPE);
+		CHECK_EQUAL(IOSC_DeleteObject(handle), IPC_SUCCESS);
+	}
+	CHECK_EQUAL(IOSC_ExportPublicKey(output, NULL, KEYRING_CONST_NG_PRIVATE_KEY), IOSC_EACCES);
+	CHECK_EQUAL(IOSC_ExportPublicKey(output, NULL, RSA4096_ROOTKEY), IOSC_EACCES);
+	CHECK_EQUAL(IOSC_ExportPublicKey(output, NULL, DELETED_KEY), IOSC_EACCES);
+	for (u32 index = 0; index < sizeof(output); index++) CHECK_EQUAL(output[index], 0xEE);
+
+	MockCheckResources();
+}
+
+static void TestDiscHashes(void)
+{
+	static u8 data[DISC_CLUSTER_DATA_SIZE] ALIGNED(0x20);
+	static DiscClusterHashes hashes ALIGNED(0x20);
+	static FinalShaHash h3;
+	const IoctlvMessageData* request = MockGetDiscRequest();
+
+	CHECK_EQUAL(IOSC_CheckDiHashes(data, &hashes, 3, 5, h3), IOSC_EACCES);
+	MockSetProcess(DIId);
+	CHECK_EQUAL(IOSC_CheckDiHashes(data + 1, &hashes, 3, 5, h3), IOSC_INVALID_ALIGN);
+	CHECK_EQUAL(IOSC_CheckDiHashes(data, (const DiscClusterHashes*)((u32)&hashes + 0x10), 3, 5, h3), IOSC_INVALID_ALIGN);
+	MockSetProtectedMemory(NULL, 0, &data[sizeof(data) - 1], 1);
+	CHECK_EQUAL(IOSC_CheckDiHashes(data, &hashes, 3, 5, h3), IPC_EINVAL);
+	MockSetProtectedMemory((const u8*)(&hashes + 1) - 1, 1, NULL, 0);
+	CHECK_EQUAL(IOSC_CheckDiHashes(data, &hashes, 3, 5, h3), IPC_EINVAL);
+	MockSetProtectedMemory(&h3[4], sizeof(u32), NULL, 0);
+	CHECK_EQUAL(IOSC_CheckDiHashes(data, &hashes, 3, 5, h3), IPC_EINVAL);
+	MockSetProtectedMemory(NULL, 0, NULL, 0);
+	CHECK_EQUAL(IOSC_CheckDiHashes(data, &hashes, 8, 5, h3), IOSC_EINVAL);
+	CHECK(request[0].Data == NULL);
+
+	CHECK_EQUAL(IOSC_CheckDiHashes(data, &hashes, 3, 5, h3), IPC_SUCCESS);
+	CHECK(request[0].Data == data && request[1].Data == &hashes && request[4].Data == h3);
+	CHECK_EQUAL(*(const u32*)request[2].Data, 3 * 20);
+	CHECK_EQUAL(*(const u32*)request[3].Data, 5 * 20);
+
+	MockSetBrokenEngines(true);
+	CHECK_EQUAL(IOSC_CheckDiHashes(data, &hashes, 3, 5, h3), IPC_EACCES);
+	MockSetBrokenEngines(false);
+	MockSetProcess(ESId);
+	MockCheckResources();
+}
+
 static void CheckGeneratedKey(KeyType type, KeySubtype subtype, const u8* expected, u32 size)
 {
 	u8 key[sizeof(ECCPublicAndPrivateKey)];
@@ -361,6 +472,10 @@ int main(void)
 	for (u32 index = 0; index < ARRAY_LENGTH(handles); index++)
 		CHECK_EQUAL(IOSC_DeleteObject(handles[index]), IPC_SUCCESS);
 	MockCheckResources();
+
+	TestGenerateRandom();
+	TestExportPublicKey();
+	TestDiscHashes();
 
 	const u32 stackUse = MockGetIoscStackUse();
 	CHECK(stackUse < IOSC_STACK_SIZE * 7 / 8);

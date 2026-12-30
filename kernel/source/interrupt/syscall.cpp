@@ -161,7 +161,7 @@ static const SyscallEntry syscall_handlers[] __attribute__((section(".syscalls")
 	SYSCALL(IOSC_ImportSecretKey),       //0x005D
 	SYSCALL_NULL,                        //0x005E
 	SYSCALL(IOSC_ImportPublicKey),       //0x005F
-	SYSCALL_NULL,                        //0x0060
+	SYSCALL(IOSC_ExportPublicKey),       //0x0060
 	SYSCALL(IOSC_ComputeSharedKey),      //0x0061
 	SYSCALL(IOSC_SetData),               //0x0062
 	SYSCALL(IOSC_GetData),               //0x0063
@@ -180,11 +180,11 @@ static const SyscallEntry syscall_handlers[] __attribute__((section(".syscalls")
 	SYSCALL(IOSC_GetDeviceCertificate),  //0x0070
 	SYSCALL(IOSC_SetOwnership),          //0x0071
 	SYSCALL(IOSC_GetOwnership),          //0x0072
-	SYSCALL_NULL,                        //0x0073
+	SYSCALL(IOSC_GenerateRandom),        //0x0073
 	SYSCALL(IOSC_GenerateKey),           //0x0074
 	SYSCALL(IOSC_GeneratePublicKeySign), //0x0075
 	SYSCALL(IOSC_GenerateCertificate),   //0x0076
-	SYSCALL_NULL,                        //0x0077
+	SYSCALL(IOSC_CheckDiHashes),         //0x0077
 	SYSCALL(SetProcessPriorities),       //0x0078
 	SYSCALL(GetProcessPriorities),       //0x0079
 	SYSCALL_NULL,                        //0x007A

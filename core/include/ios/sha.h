@@ -20,7 +20,7 @@ typedef enum
 	InitShaState = 0x00,
 	ContributeShaState = 0x01,
 	FinalizeShaState = 0x02,
-	UnknownShaCommand = 0x0F
+	VerifyDiscHashes = 0x0F
 } ShaCommandType;
 
 typedef enum

@@ -95,7 +95,7 @@ The work sits in two places:
 - **Async IOSC** (`0x66`/`0x68`/`0x6a`): ES has no veneer for them, so it never calls them.
   Its content crypto is **synchronous** `Encrypt`/`Decrypt` (`0x69`/`0x6b`).
 - **`IOSC_CheckDiHashes` (`0x77`)**: ES has a stub but no veneer and no xref. ES never calls it;
-  it is the DI module's. `DiVerifyInner` just copies `contents[i].Sha1Hash` into the caller's `hashes[]` array.
+  it is the DI module's, the kernel has it for that module. `DiVerifyInner` just copies `contents[i].Sha1Hash` into the caller's `hashes[]` array.
 
 ---
 

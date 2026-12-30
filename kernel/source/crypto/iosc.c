@@ -518,6 +518,37 @@ s32 IOSC_ImportPublicKey(const void* keyData, const void* metadata, u32 keyHandl
 	return ret;
 }
 
+s32 IOSC_ExportPublicKey(void* keyData, void* exponent, u32 keyHandle)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	do
+	{
+		u32 keySize = 0;
+
+		keyRet = IOSC_CheckCurrentProcessOwnsKey(keyHandle);
+		if (keyRet != IPC_SUCCESS)
+			break;
+
+		ret = Keyring_FindKeySize(&keySize, keyHandle);
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_CheckCurrentProcessCanReadWrite(keyData, keySize);
+		if (ret == IPC_SUCCESS && exponent != NULL)
+			ret = IOSC_CheckCurrentProcessCanReadWrite(exponent, sizeof(u32));
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = ExportPublicKey(keyData, exponent, keyHandle);
+	}
+	while (0);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+
 static s32 _IOSC_ComputeSharedKeyInner(u32 privateKeyHandle, u32 publicKeyHandle, u32 sharedKeyHandle)
 {
 	if (sharedKeyHandle < KEYRING_MAX_VALUE || sharedKeyHandle == RSA4096_ROOTKEY)
@@ -667,6 +698,27 @@ s32 IOSC_GenerateHash(const IOSCHashContext* context, const void* inputData, con
 	}
 
 	return GenerateHash(context, inputData, inputSize, chain_flag, digest, -1, NULL);
+}
+
+// Only for the DI module, the checks of a disc read. The DI module only copies the data of a buffer that is not 32 byte aligned,
+// so this can not ask for the 64 bytes that the other hash functions want. The sha engine is documented to need 64 bytes too:
+// what it does with 32 has to be tried on a console
+s32 IOSC_CheckDiHashes(void* data, const DiscClusterHashes* hashes, u32 h1Index, u32 h2Index, const FinalShaHash h3)
+{
+	if (CurrentThread->ProcessId != DIId)
+		return IOSC_EACCES;
+
+	if ((((u32)data | (u32)hashes) & 0x1F) != 0)
+		return IOSC_INVALID_ALIGN;
+
+	// wrong data is overwritten
+	s32 ret = IOSC_CheckCurrentProcessCanReadWrite(data, DISC_CLUSTER_DATA_SIZE);
+	if (ret == IPC_SUCCESS)
+		ret = IOSC_CheckCurrentProcessCanRead(hashes, sizeof(DiscClusterHashes));
+	if (ret == IPC_SUCCESS)
+		ret = IOSC_CheckCurrentProcessCanRead(h3, sizeof(FinalShaHash));
+
+	return ret == IPC_SUCCESS ? CheckDiscHashes(data, hashes, h1Index, h2Index, h3) : ret;
 }
 
 s32 IOSC_CreateObject(u32* keyHandle, KeyType type, KeySubtype subtype)
@@ -1067,6 +1119,18 @@ s32 IOSC_GeneratePublicKeySign(const void* hash, u32 hashSize, u32 privateKeyHan
 			memcpy(signature, &result, sizeof(result));
 	}
 	while (0);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+s32 IOSC_GenerateRandom(void* data, u32 size)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	ret = IOSC_CheckCurrentProcessCanReadWrite(data, size);
+	if (ret == IPC_SUCCESS)
+		ret = GenerateRandomBytes(data, size);
 
 	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
 	return ret;

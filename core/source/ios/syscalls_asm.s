@@ -110,6 +110,7 @@ _SYSCALL OSIOSCCreateObject,		0x005B
 _SYSCALL OSIOSCDeleteObject,		0x005C
 _SYSCALL OSIOSCImportSecretKey,     0x005D
 _SYSCALL OSIOSCImportPublicKey,		0x005F
+_SYSCALL OSIOSCExportPublicKey,		0x0060
 _SYSCALL OSIOSCComputeSharedKey,	0x0061
 _SYSCALL OSSetIOSCData,				0x0062
 _SYSCALL OSGetIOSCData,				0x0063
@@ -128,9 +129,11 @@ _SYSCALL OSIOSCImportCertificate,	0x006F
 _SYSCALL OSIOSCGetDeviceCertificate,	0x0070
 _SYSCALL OSIOSCSetOwnership,		0x0071
 _SYSCALL OSIOSCGetOwnership,		0x0072
+_SYSCALL OSIOSCGenerateRandom,		0x0073
 _SYSCALL OSIOSCGenerateKey,			0x0074
 _SYSCALL OSIOSCGeneratePublicKeySign,	0x0075
 _SYSCALL OSIOSCGenerateCertificate,	0x0076
+_SYSCALL OSIOSCCheckDiHashes,		0x0077
 
 _SYSCALL OSSetProcessPriorities,	0x0078
 _SYSCALL OSGetProcessPriorities,	0x0079

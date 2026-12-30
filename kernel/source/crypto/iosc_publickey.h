@@ -18,6 +18,8 @@
 // These work on keys of the keyring and do not check who owns them, that is up to the syscalls in iosc.c
 
 s32 ImportPublicKey(const void* keyData, const void* metadata, u32 keyHandle);
+// the opposite of an import. The exponent is only there for an RSA key, and can be NULL
+s32 ExportPublicKey(void* keyData, void* exponent, u32 keyHandle);
 // fills a private key with random numbers, together with its public key if the keyring entry has both
 s32 GeneratePrivateKey(u32 keyHandle);
 // the ECC public key of any key: a private key gets it calculated

@@ -124,6 +124,7 @@ s32 OSGetIOSCData(u32 keyHandle, u32* value);
 s32 OSIOSCGetKeySize(u32* keySize, u32 keyHandle);
 s32 OSIOSCGetSignatureSize(u32* signatureSize, u32 keyHandle);
 s32 OSIOSCImportPublicKey(const void* keyData, const void* metadata, u32 keyHandle);
+s32 OSIOSCExportPublicKey(void* keyData, void* exponent, u32 keyHandle);
 s32 OSIOSCEncrypt(u32 keyHandle, void* ivData, const void* inputData, u32 dataSize, void* outputData);
 s32 OSIOSCEncryptAsync(u32 keyHandle, void* ivData, const void* inputData, u32 dataSize, void* outputData,
                        s32 messageQueueId, IpcMessage* message);
@@ -143,6 +144,7 @@ s32 OSIOSCGenerateHashAsync(IOSCHashContext* context, const void* inputData, u32
 // The hash is a FinalShaHash, the size of the signature depends on the key (see OSIOSCGetSignatureSize)
 s32 OSIOSCVerifyPublicKeySign(const void* hash, u32 hashSize, u32 publicKeyHandle, const void* signature);
 s32 OSIOSCGeneratePublicKeySign(const void* hash, u32 hashSize, u32 privateKeyHandle, void* signature);
+s32 OSIOSCGenerateRandom(void* data, u32 size);
 s32 OSIOSCGenerateKey(u32 keyHandle);
 // The certificate has to be 0x40 aligned
 s32 OSIOSCImportCertificate(const void* certificate, u32 signerHandle, u32 publicKeyHandle);
@@ -151,6 +153,9 @@ s32 OSIOSCGetDeviceCertificate(ECCCert* certificate);
 s32 OSIOSCGenerateCertificate(u32 privateKeyHandle, const char* name, ECCCert* certificate);
 s32 OSIOSCSetOwnership(u32 keyHandle, u32 owners);
 s32 OSIOSCGetOwnership(u32 keyHandle, u32* owners);
+
+// Only for DI: checks the decrypted data of a cluster of a disc. Wrong data stops the console
+s32 OSIOSCCheckDiHashes(void* data, const DiscClusterHashes* hashes, u32 h1Index, u32 h2Index, const FinalShaHash h3);
 
 // Special IOS syscall to print something to debug device
 void OSPrintk(const char* str);

@@ -34,6 +34,9 @@
 #define OHCI_SIZE        0x00000200u
 #define OHCI_CONTROLLER  0x0D068000u
 #define OHCI_RESUME      (OHCI_CONTROLLER + OHCI_SIZE)
+// The sha engine works as soon as its command is written
+#define SHA_REGISTERS    0x0D030000u
+#define SHA_EXECUTE      0x80000000u
 #define MAX_INSTRUCTIONS 20000000000ull
 
 enum
@@ -114,6 +117,7 @@ static uint32_t Load8(uint32_t address)
 }
 
 static uint32_t ChangeOhciRegister(uint32_t address, uint32_t value);
+static void RunShaEngine(uint32_t command);
 
 static void Store32(uint32_t address, uint32_t value)
 {
@@ -125,6 +129,52 @@ static void Store32(uint32_t address, uint32_t value)
 	bytes[1] = (uint8_t)(value >> 16);
 	bytes[2] = (uint8_t)(value >> 8);
 	bytes[3] = (uint8_t)value;
+
+	if (address == SHA_REGISTERS && (value & SHA_EXECUTE) != 0)
+		RunShaEngine(value);
+}
+
+static uint32_t RotateLeft(uint32_t value, uint32_t count)
+{
+	return value << count | value >> (32 - count);
+}
+
+// Adds blocks of 64 bytes to the hash in the registers
+static void RunShaEngine(uint32_t command)
+{
+	const uint32_t source = SHA_REGISTERS + 4, hash = SHA_REGISTERS + 8;
+	const uint32_t constants[4] = { 0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xCA62C1D6 };
+	uint32_t address = Load32(source);
+	uint32_t words[80];
+
+	for (uint32_t blocks = (command & 0x3FF) + 1; blocks > 0; blocks--, address += 64)
+	{
+		uint32_t states[5];
+		for (uint32_t index = 0; index < 5; index++) states[index] = Load32(hash + index * 4);
+		for (uint32_t index = 0; index < 80; index++)
+			words[index] =
+			    index < 16 ?
+			        Load32(address + index * 4) :
+			        RotateLeft(words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16], 1);
+
+		for (uint32_t index = 0; index < 80; index++)
+		{
+			const uint32_t b = states[1], c = states[2], d = states[3];
+			const uint32_t mixed = index / 20 == 0 ? (b & c) | (~b & d) :
+			                       index / 20 == 2 ? (b & c) | (b & d) | (c & d) :
+			                                         b ^ c ^ d;
+			const uint32_t next = RotateLeft(states[0], 5) + mixed + states[4] + constants[index / 20] + words[index];
+			states[4] = d;
+			states[3] = c;
+			states[2] = RotateLeft(b, 30);
+			states[1] = states[0];
+			states[0] = next;
+		}
+		for (uint32_t index = 0; index < 5; index++)
+			Store32(hash + index * 4, Load32(hash + index * 4) + states[index]);
+	}
+	Store32(source, address);
+	Store32(SHA_REGISTERS, command & ~SHA_EXECUTE);
 }
 
 // The new content of a register of the usb controller after writing the value, see chapter 7 of the OHCI specification

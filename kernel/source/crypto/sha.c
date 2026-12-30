@@ -12,6 +12,7 @@
 #include <string.h>
 #include <ios/processor.h>
 #include <ios/errno.h>
+#include <ios/iosc.h>
 
 #include "crypto/sha.h"
 #include "crypto/hmac.h"
@@ -201,6 +202,23 @@ static s32 VerifyHashesArray(const void* hashData, u32 sizeHashElement, u32 amou
 	return ret;
 }
 
+// Checks the data of a cluster up to the H3 table, that is not in the cluster. The offsets are the ones of the hashes of this
+// cluster and its subgroup in their tables, in bytes. IOS does not go on after an error, not even with an answer
+static void VerifyDiscCluster(u8* data, const DiscClusterHashes* hashes, u32 h1Offset, u32 h2Offset, const FinalShaHash h3)
+{
+	if (VerifyHashesArray(data, DISC_BLOCK_SIZE, DISC_CLUSTER_BLOCKS, hashes->H0) < 0)
+		HMAC_Panic("MessageData subblock failed to verify against H0 hash\n", data);
+
+	if (VerifyHashesArray(hashes->H0, sizeof(hashes->H0), 1, (const u8*)hashes->H1 + h1Offset) < 0)
+		HMAC_Panic("H0 hashes failed to verify\n", data);
+
+	if (VerifyHashesArray(hashes->H1, sizeof(hashes->H1), 1, (const u8*)hashes->H2 + h2Offset) < 0)
+		HMAC_Panic("H1 hashes failed to verify\n", data);
+
+	if (VerifyHashesArray(hashes->H2, sizeof(hashes->H2), 1, h3) < 0)
+		HMAC_Panic("H2 hashes failed to verify\n", data);
+}
+
 /*
  * After returning IPC_SUCCESS, HmacKeyPostPad is usable (inner/outer pad for the given key handle)
  */
@@ -368,7 +386,7 @@ void ShaEngineHandler(void)
 					/*it seems each of these are split based on whether they handle SHA hashing or HMAC verification.
 					cases 0, 1, 2 handle SHA-1 hashing, with ioctl deciding chainingMode for GenerateSha() call
 					cases 3, 4, 5 handle HMAC verification, with (ioctl - 3) deciding chainingMode for GenerateSha() calls
-					no clue what case 0xF does though*/
+					case 0xF checks a cluster of a disc*/
 					case InitShaState: //SHA_InitState:
 					case ContributeShaState:
 					case FinalizeShaState:
@@ -420,29 +438,10 @@ void ShaEngineHandler(void)
 
 						break;
 
-					case UnknownShaCommand:
-						u8* hashCompareAgainst = (u8*)messageData[0].Data;
-						const u8* dataToCheck = (const u8*)messageData[1].Data;
-						const u32 hash_h0_offset = *(u32*)messageData[2].Data;
-						const u32 hash_h1_offset = *(u32*)messageData[3].Data;
-						const u8* hash_h2_pointer = (const u8*)messageData[4].Data;
-
-						ret = VerifyHashesArray(hashCompareAgainst, 0x400, 31, dataToCheck);
-						if (ret < 0)
-							HMAC_Panic("MessageData subblock failed to verify against H0 hash\n", hashCompareAgainst);
-
-						ret = VerifyHashesArray(dataToCheck, 0x26c, 1, dataToCheck + hash_h0_offset + 0x280);
-						if (ret < 0)
-							HMAC_Panic("H0 hashes failed to verify\n", hashCompareAgainst);
-
-						ret = VerifyHashesArray(dataToCheck + 0x280, 0xa0, 1, dataToCheck + hash_h1_offset + 0x340);
-						if (ret < 0)
-							HMAC_Panic("H1 hashes failed to verify\n", hashCompareAgainst);
-
-						ret = VerifyHashesArray(dataToCheck + 0x340, 0xa0, 1, hash_h2_pointer);
-						if (ret < 0)
-							HMAC_Panic("H2 hashes failed to verify\n", hashCompareAgainst);
-
+					case VerifyDiscHashes:
+						VerifyDiscCluster((u8*)messageData[0].Data, (const DiscClusterHashes*)messageData[1].Data,
+						                  *(const u32*)messageData[2].Data, *(const u32*)messageData[3].Data,
+						                  (const u32*)messageData[4].Data);
 						ret = IPC_SUCCESS;
 						break;
 

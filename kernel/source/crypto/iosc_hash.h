@@ -20,3 +20,7 @@ s32 GenerateBlockMAC(const IOSCHashContext* context, const void* inputData, cons
 
 s32 GenerateHash(const IOSCHashContext* context, const void* inputData, const u32 inputSize, const u32 shaCommand,
                  void* digest, const s32 messageQueueId, IpcMessage* message);
+
+// checks the decrypted data of a cluster of a disc. The indexes are the positions of the cluster in its subgroup and of the
+// subgroup in its group, h3 is the hash of the group. It only comes back when the data is right
+s32 CheckDiscHashes(void* data, const DiscClusterHashes* hashes, u32 h1Index, u32 h2Index, const FinalShaHash h3);

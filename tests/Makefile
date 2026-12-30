@@ -18,7 +18,7 @@ CURVE  := $(CRYPTO)/ellipticCurve
 ES     := $(ROOT)/modules/es/source
 OH1    := $(ROOT)/modules/oh1/source
 
-TESTS := bigint ecdsa rsa iosc hardware es_syscalls launch_module es oh1
+TESTS := bigint ecdsa rsa sha iosc hardware es_syscalls launch_module es oh1
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -30,6 +30,9 @@ bigint_SOURCES := crypto/bigint_test.c $(CRYPTO)/bigint.c
 ecdsa_SOURCES  := crypto/ecdsa_test.c $(ECC)
 rsa_SOURCES    := crypto/rsa_test.c $(CRYPTO)/bigint.c $(CRYPTO)/iosc_rsa.c $(CURVE)/bigint_convert.c
 iosc_SOURCES   := crypto/iosc_test.c $(IOSC)
+sha_SOURCES    := crypto/sha_test.c runtime/software_engines.c runtime/test_heap.c runtime/switch_stack.s \
+                  $(addprefix $(CRYPTO)/,sha.c hmac.c iosc_hash.c keyring.c)
+
 # memory.c has the same functions as the mocks, the first ones are used
 hardware_SOURCES := kernel/hardware_test.c runtime/mock_kernel.c \
                     $(addprefix $(KERNEL)/,core/gpio.c memory/memory.c peripherals/discInterface.c utils/utils.c)

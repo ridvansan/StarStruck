@@ -12,6 +12,8 @@
 
 #include <types.h>
 
+#include <ios/ipc.h>
+
 #include "crypto/iosc_ecdh.h"
 
 // what is burned into the console
@@ -32,6 +34,8 @@ void MockStart(const MockConsole* console);
 void MockSetProcess(u32 processId);
 // makes the next requests to the aes and sha engine fail
 void MockSetBrokenEngines(bool broken);
+// the last disc cluster that was given to the sha engine, it is not checked here
+const IoctlvMessageData* MockGetDiscRequest(void);
 // Everything a syscall takes it has to give back: heap memory, the lock of iosc and temporary keys
 void MockCheckResources(void);
 // the biggest number of bytes used on the stack of iosc, more than IOSC_STACK_SIZE is an overflow

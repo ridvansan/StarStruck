@@ -53,6 +53,8 @@ static const MockConsole* Console;
 static ThreadInfo Thread = { .DefaultThreadStack = TEST_STACK_TOP };
 static bool HasQueueMessage;
 static bool EnginesAreBroken;
+static IoctlvMessageData DiscRequest[5];
+static u32 DiscOffsets[2];
 static u32 KeysInUse;
 
 ThreadInfo* CurrentThread = &Thread;
@@ -87,6 +89,11 @@ void MockSetProcess(u32 processId)
 void MockSetBrokenEngines(bool broken)
 {
 	EnginesAreBroken = broken;
+}
+
+const IoctlvMessageData* MockGetDiscRequest(void)
+{
+	return DiscRequest;
 }
 
 void MockCheckResources(void)
@@ -188,6 +195,21 @@ s32 DispatchIoctlv(s32 fd, u32 requestId, u32 vectorInputCount, u32 vectorIOCoun
 {
 	if (EnginesAreBroken)
 		return IPC_EACCES;
+
+	if (requestId == VerifyDiscHashes)
+	{
+		CHECK_EQUAL(fd, SHA_STATIC_FILEDESC);
+		CHECK_EQUAL(vectorInputCount + vectorIOCount, ARRAY_LENGTH(DiscRequest));
+		memcpy(DiscRequest, vectors, sizeof(DiscRequest));
+		// these are on the stack of the caller
+		for (u32 index = 0; index < ARRAY_LENGTH(DiscOffsets); index++)
+		{
+			DiscOffsets[index] = *(const u32*)vectors[2 + index].Data;
+			DiscRequest[2 + index].Data = &DiscOffsets[index];
+		}
+		FreeOnHeap(KernelHeapId, vectors);
+		return IPC_SUCCESS;
+	}
 
 	CHECK_EQUAL(vectorIOCount, 2);
 	if (fd == AES_STATIC_FILEDESC)

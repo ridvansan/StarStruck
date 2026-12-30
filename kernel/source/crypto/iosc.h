@@ -44,6 +44,7 @@ s32 IOSC_Decrypt(const u32 keyHandle, void* ivData, const void* inputData, const
 s32 IOSC_DecryptAsync(const u32 keyHandle, void* ivData, const void* inputData, const u32 dataSize,
                       void* outputData, const s32 messageQueueId, IpcMessage* message);
 s32 IOSC_ImportPublicKey(const void* keyData, const void* metadata, u32 keyHandle);
+s32 IOSC_ExportPublicKey(void* keyData, void* exponent, u32 keyHandle);
 s32 IOSC_ComputeSharedKey(u32 privateKeyHandle, u32 publicKeyHandle, u32 sharedKeyHandle);
 s32 IOSC_GenerateBlockMACAsync(const IOSCHashContext* context, const void* inputData, const u32 inputSize, const void* customData,
                                const u32 customDataSize, const u32 keyHandle, const HMacCommandType hmacCommand,
@@ -57,10 +58,12 @@ s32 IOSC_GenerateHashAsync(const IOSCHashContext* context, const void* inputData
                            const u32 chain_flag, void* digest, const s32 messageQueueId, IpcMessage* message);
 s32 IOSC_VerifyPublicKeySign(const void* hash, u32 hashSize, u32 publicKeyHandle, const void* signature);
 s32 IOSC_GeneratePublicKeySign(const void* hash, u32 hashSize, u32 privateKeyHandle, void* signature);
+s32 IOSC_GenerateRandom(void* data, u32 size);
 s32 IOSC_GenerateKey(u32 keyHandle);
 s32 IOSC_ImportCertificate(const Certificate* certificate, u32 signerHandle, u32 publicKeyHandle);
 s32 IOSC_GetDeviceCertificate(ECCCert* certificate);
 s32 IOSC_GenerateCertificate(u32 privateKeyHandle, const char* name, ECCCert* certificate);
 s32 IOSC_SetOwnership(u32 keyHandle, u32 owners);
 s32 IOSC_GetOwnership(u32 keyHandle, u32* owners);
+s32 IOSC_CheckDiHashes(void* data, const DiscClusterHashes* hashes, u32 h1Index, u32 h2Index, const FinalShaHash h3);
 #endif

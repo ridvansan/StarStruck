@@ -95,3 +95,30 @@ s32 GenerateHash(const IOSCHashContext* context, const void* inputData, const u3
 
 	return ret;
 }
+
+s32 CheckDiscHashes(void* data, const DiscClusterHashes* hashes, u32 h1Index, u32 h2Index, const FinalShaHash h3)
+{
+	if (h1Index >= DISC_HASHES_PER_LEVEL || h2Index >= DISC_HASHES_PER_LEVEL)
+		return IOSC_EINVAL;
+
+	// the engine wants the offsets of the hashes
+	u32 h1Offset = h1Index * sizeof(FinalShaHash);
+	u32 h2Offset = h2Index * sizeof(FinalShaHash);
+	IoctlvMessageData* messageData = (IoctlvMessageData*)AllocateOnHeap(KernelHeapId, 5 * sizeof(IoctlvMessageData));
+	if (messageData == NULL)
+		return IPC_ENOMEM;
+
+	messageData[0] = (IoctlvMessageData){ .Data = data, .Length = DISC_CLUSTER_DATA_SIZE };
+	messageData[1] = (IoctlvMessageData){ .Data = (void*)hashes, .Length = sizeof(DiscClusterHashes) };
+	messageData[2] = (IoctlvMessageData){ .Data = &h1Offset, .Length = sizeof(h1Offset) };
+	messageData[3] = (IoctlvMessageData){ .Data = &h2Offset, .Length = sizeof(h2Offset) };
+	messageData[4] = (IoctlvMessageData){ .Data = (void*)h3, .Length = sizeof(FinalShaHash) };
+
+	const s32 ret = DispatchIoctlv(SHA_STATIC_FILEDESC, VerifyDiscHashes, 5, 0, messageData);
+
+	/* On success the SHA engine takes ownership of messageData and will free it */
+	if (ret != IPC_SUCCESS)
+		FreeOnHeap(KernelHeapId, messageData);
+
+	return ret;
+}
