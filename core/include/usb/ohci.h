@@ -16,7 +16,7 @@ IOS. printk - printk implementation in ios
 
 #define ED_SET(field, value) (((value) & ED_##field##_MASK) << ED_##field##_SHIFT)
 #define ED_GET(field, var)   (((var) >> ED_##field##_SHIFT) & ED_##field##_MASK)
-#define ED_CLEAR(field, var) ((var) & (~ED_##field##_MASK << ED_##field##_SHIFT))
+#define ED_CLEAR(field, var) ((var) & ~(ED_##field##_MASK << ED_##field##_SHIFT))
 
 /* Upper 5 bits are free for driver's use */
 #define ED_WII31             0x80000000
