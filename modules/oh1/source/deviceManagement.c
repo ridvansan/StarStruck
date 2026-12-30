@@ -77,7 +77,8 @@ s8 GetDeviceIndex(u16 vid, u16 pid)
 {
 	for (s8 deviceIndex = 0; deviceIndex < MAX_USB_DEVICES; deviceIndex++)
 	{
-		if (Devices[deviceIndex].VendorId == vid && Devices[deviceIndex].ProductId == pid)
+		if (Devices[deviceIndex].DeviceType == DEV_TYPE_DEVICE && Devices[deviceIndex].VendorId == vid &&
+		    Devices[deviceIndex].ProductId == pid)
 			return deviceIndex;
 	}
 	return -1;
@@ -117,7 +118,7 @@ int PopulateDeviceList(DeviceListEntry* deviceList, u8 maxCount, u8 interfaceCla
 	s8 deviceIndex;
 	u8 addedCount = 0;
 
-	for (deviceIndex = 1; deviceIndex < MAX_USB_DEVICES; deviceIndex++)
+	for (deviceIndex = 1; deviceIndex < MAX_USB_DEVICES && addedCount < maxCount; deviceIndex++)
 	{
 		if (Devices[deviceIndex].DeviceType == DEV_TYPE_NONE)
 			continue;
@@ -137,9 +138,6 @@ int PopulateDeviceList(DeviceListEntry* deviceList, u8 maxCount, u8 interfaceCla
 				}
 			}
 		}
-
-		if (addedCount == maxCount)
-			break;
 	}
 	*countOutput = addedCount;
 	return IPC_SUCCESS;

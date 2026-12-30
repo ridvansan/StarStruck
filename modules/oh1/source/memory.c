@@ -16,6 +16,7 @@ IOS. oh1 - usb ohci implementation in ios
 
 #define OH1_HEAP_BASE ((void*)0x13881400)
 #define OH1_HEAP_SIZE 0x4000
+#define PAGE_SIZE     0x1000
 
 s32 _moduleHeap;
 
@@ -81,6 +82,13 @@ OhciEndpointDescriptor* AllocateEndpointDescriptor(void)
 		memset(ptr, 0, sizeof(OhciEndpointDescriptor));
 
 	return ptr;
+}
+
+/* A transfer descriptor only has the address of the first and the last byte, so
+ * the controller can't use more than 2 pages with it */
+bool IsTransferPossible(const void* data, u32 length)
+{
+	return (u32)data % PAGE_SIZE + length <= 2 * PAGE_SIZE;
 }
 
 void* ValidateMemoryAddress(void* ptr)

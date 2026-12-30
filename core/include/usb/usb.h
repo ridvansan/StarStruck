@@ -314,6 +314,11 @@ typedef struct
 	};
 } USBControlMessage;
 
+/* The size of these descriptors, the structures can be bigger */
+#define USB_DT_CONFIG_SIZE    9
+#define USB_DT_INTERFACE_SIZE 9
+#define USB_DT_ENDPOINT_SIZE  7
+
 typedef struct
 {
 	u8 Length;

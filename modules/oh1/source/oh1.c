@@ -99,42 +99,21 @@ static int HandleClose(OH1ModuleControl* module, const IpcRequest* request)
 
 static int HandleOpen(OH1ModuleControl*, const IpcRequest* request)
 {
-	int result;
-	char* device;
-	size_t len;
-	char subdevice_chr;
-	s16 deviceIndex;
-	char* nextToken;
+	const char* path = request->Message.Open.Filepath;
 
-	result = strncmp(request->Message.Open.Filepath, _deviceName, sizeof(_deviceName));
-	if (result == 0)
+	if (strncmp(path, _deviceName, sizeof(_deviceName)) == 0)
 		return _rootHubFileDescriptor;
 
-	char product[16] = { 0 };
-	char vendor[16] = { 0 };
-	device = request->Message.Open.Filepath;
-	// 13 is strlen("/dev/usb/oh1/")
-	nextToken = device + 13;
+	/* The rest is "/vendor/product", both are hexadecimal. The name itself has
+	 * 12 characters */
+	const char* vendor = path + 13;
+	const char* product = vendor;
+	while (*product != '\0' && *product != '/') product++;
 
-	/* Parse vendor ID */
-	len = 0;
-	subdevice_chr = *nextToken;
-	while (subdevice_chr != '\0' && subdevice_chr != '/') subdevice_chr = nextToken[++len];
-	memcpy(vendor, nextToken, len);
+	if (*product == '\0')
+		return IPC_EINVAL;
 
-	/* Parse product ID */
-	nextToken += len + 1;
-	len = 0;
-	subdevice_chr = nextToken[len];
-	while (subdevice_chr != '\0' && subdevice_chr != '/')
-	{
-		subdevice_chr = nextToken[++len];
-	}
-	memcpy(product, nextToken, len);
-
-	u16 vid = (u16)HexToInteger(vendor);
-	u16 pid = (u16)HexToInteger(product);
-	deviceIndex = GetDeviceIndex(vid, pid);
+	s8 deviceIndex = GetDeviceIndex((u16)HexToInteger(vendor), (u16)HexToInteger(product + 1));
 	return deviceIndex >= 0 ? deviceIndex : IPC_EINVAL;
 }
 
@@ -196,6 +175,11 @@ static int HandleIoctlv(OH1ModuleControl* module, IpcMessage* message, bool* isA
 	u16 fd = *(u16*)((int)&request->FileDescriptor + 2);
 	if (fd != _rootHubFileDescriptor)
 	{
+		/* The device can be gone */
+		result = GetDeviceVendorAndProduct((s8)fd, NULL, NULL);
+		if (result != IPC_SUCCESS)
+			return result;
+
 		if (ioctlv->Ioctl == USBV0_IOCTL_CTRLMSG)
 		{
 			result = ProcessControlMessage(module, message);
@@ -457,6 +441,12 @@ int main(void)
 		goto error;
 
 	module = OSAllocateMemory(_moduleHeap, sizeof(*module));
+	if (module == NULL)
+	{
+		rc = IPC_ENOMEM;
+		goto error;
+	}
+
 	rc = CreateUSBDeviceQueue(module, IRQ_OHCI1);
 	if (rc < 0)
 		goto error;
@@ -582,7 +572,8 @@ error_destroy_timer_queue:
 error:
 	printk("ohci_core: OHCI initialization failed: %d\n", rc);
 	printk("ohci_core exits...\n");
-	OSFreeMemory(_moduleHeap, module);
+	if (module != NULL)
+		OSFreeMemory(_moduleHeap, module);
 	OSStopThread(0, 0);
 	return rc;
 }

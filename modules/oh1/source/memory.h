@@ -18,6 +18,7 @@ extern s32 _moduleHeap;
 s32 CreateHeap(void);
 void FreeMemory(void* ptr);
 bool IsTransferDescriptorOnHead(void* ptr);
+bool IsTransferPossible(const void* data, u32 length);
 void* ValidateMemoryAddress(void* ptr);
 OhciEndpointDescriptor* AllocateEndpointDescriptor(void);
 WiiTransferDescriptor* AllocateTransferDescriptor(void);

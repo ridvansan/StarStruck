@@ -183,42 +183,46 @@ static OhciEndpointDescriptor* GetInterruptEndpointDescriptor(OH1ModuleControl* 
 
 static s8 GetAvailableDeviceIndex(OH1ModuleControl* module, u8 port, u8 zero, bool isLowSpeedDevice)
 {
-	OhciEndpointDescriptor* endpoint;
-	WiiTransferDescriptor* transfer;
-	void* swappedTransfer;
+	s8 deviceIndex = 1;
+	while (deviceIndex < MAX_USB_DEVICES && Devices[deviceIndex].DeviceType != DEV_TYPE_NONE) deviceIndex++;
 
-	for (s8 deviceIndex = 1; deviceIndex < MAX_USB_DEVICES; deviceIndex++)
+	if (deviceIndex == MAX_USB_DEVICES)
 	{
-		if (Devices[deviceIndex].DeviceType != DEV_TYPE_NONE)
-			continue;
-		Devices[deviceIndex].PortIndex = port;
-		Devices[deviceIndex].DeviceType = DEV_TYPE_DEVICE;
-		Devices[deviceIndex].Zero = zero;
-		Devices[deviceIndex].Endpoints[0].EndpointAddress = 0;
-		endpoint = AllocateEndpointDescriptor();
-		Devices[deviceIndex].Endpoints[0].Descriptor = endpoint;
-		transfer = AllocateTransferDescriptor();
-		Devices[deviceIndex].Endpoints[0].TransferDescriptor = transfer;
-		Devices[deviceIndex].IsLowSpeed = isLowSpeedDevice;
-		u16 size = isLowSpeedDevice ? 8 : 32;
-		Devices[deviceIndex].Endpoints[0].MaxPacketSize = size;
-		for (int i_endp = 1; i_endp < MAX_USB_ENDPOINTS; i_endp++)
-		{
-			Devices[deviceIndex].Endpoints[i_endp].EndpointAddress = 0;
-		}
-		Devices[deviceIndex].NumberOfInterfaces = 0;
-		swappedTransfer = swap_ptr(transfer);
-		endpoint->Tail = swappedTransfer;
-		endpoint->Head = swappedTransfer;
-		endpoint->Next = NULL;
-		u32 dw0 = ED_SET(MPS, size);
-		if (isLowSpeedDevice)
-			dw0 |= ED_LOWSPEED;
-		endpoint->dw0 = swap_u32(dw0);
-		AppendControlEndpoint(module, endpoint);
-		return deviceIndex;
+		printk("No device slots available!\n");
+		return 0;
 	}
-	return 0;
+
+	OhciEndpointDescriptor* endpoint = AllocateEndpointDescriptor();
+	if (endpoint == NULL)
+		return 0;
+
+	WiiTransferDescriptor* transfer = AllocateTransferDescriptor();
+	if (transfer == NULL)
+	{
+		FreeMemory(endpoint);
+		return 0;
+	}
+
+	OH1Device* device = &Devices[deviceIndex];
+	u16 size = isLowSpeedDevice ? 8 : 32;
+	memset(device, 0, sizeof(*device));
+	device->PortIndex = port;
+	device->DeviceType = DEV_TYPE_DEVICE;
+	device->Zero = zero;
+	device->IsLowSpeed = isLowSpeedDevice;
+	device->Endpoints[0].Descriptor = endpoint;
+	device->Endpoints[0].TransferDescriptor = transfer;
+	device->Endpoints[0].MaxPacketSize = size;
+
+	endpoint->Tail = swap_ptr(transfer);
+	endpoint->Head = swap_ptr(transfer);
+	endpoint->Next = NULL;
+	u32 dw0 = ED_SET(MPS, size);
+	if (isLowSpeedDevice)
+		dw0 |= ED_LOWSPEED;
+	endpoint->dw0 = swap_u32(dw0);
+	AppendControlEndpoint(module, endpoint);
+	return deviceIndex;
 }
 
 static void PopulateTransfer(WiiTransferDescriptor* transfer, IORequestPacket* ioRequest, char* data,
@@ -264,10 +268,13 @@ static int SetupEndpoint(OH1ModuleControl* module, DeviceEndpoint* deviceEndpoin
 		endpoint = AllocateEndpointDescriptor();
 	}
 
-	deviceEndpoint->Descriptor = endpoint;
 	if (!endpoint)
-		return IPC_SUCCESS;
+	{
+		FreeMemory(transfer);
+		return IPC_ENOMEM;
+	}
 
+	deviceEndpoint->Descriptor = endpoint;
 	void* td_swapped = swap_ptr(transfer);
 	endpoint->Head = td_swapped;
 	endpoint->Tail = td_swapped;
@@ -302,6 +309,9 @@ static int SendControlMessageAsync(OH1ModuleControl* module, USBControlMessage* 
 	WiiTransferDescriptor* transferTail;
 	int rc = IPC_SUCCESS;
 
+	if (!IsTransferPossible(controlMessage->Oh1.Data, swap_u16(controlMessage->Length)))
+		return IPC_EINVAL;
+
 	DisableModuleInterrupts(module);
 	OSAhbFlushFrom(module->AHBDeviceToFlush);
 	OSAhbFlushTo(AHB_STARLET);
@@ -317,7 +327,7 @@ static int SendControlMessageAsync(OH1ModuleControl* module, USBControlMessage* 
 	else
 	{
 		dataTransferDescriptor = AllocateTransferDescriptor();
-		OSDCFlushRange(controlMessage->Data, length);
+		OSDCFlushRange(controlMessage->Oh1.Data, length);
 	}
 	transferDescriptor = AllocateTransferDescriptor();
 	if (!ioRequest || !nextTransfer || (!dataTransferDescriptor && length != 0) || !transferDescriptor)
@@ -419,89 +429,81 @@ static int SendControlMessage(OH1ModuleControl* module, s8 deviceIndex, USBContr
 	return rc;
 }
 
-static void ParseDescriptors(OH1ModuleControl* module, s8 deviceIndex,
-                             const UsbConfigurationDescriptor* configuration, size_t totalLength)
+static int AddEndpoint(OH1ModuleControl* module, s8 deviceIndex, u8 endpointIndex, const u8* descriptor)
 {
+	DeviceEndpoint* deviceEndpoint = &Devices[deviceIndex].Endpoints[endpointIndex];
+
+	/* The descriptor doesn't have to be aligned */
+	deviceEndpoint->Attributes = descriptor[3];
+	deviceEndpoint->MaxPacketSize = (u16)(descriptor[4] | ((u16)descriptor[5] << 8));
+	deviceEndpoint->Interval = descriptor[6];
+	deviceEndpoint->EndpointAddress = descriptor[2];
+	int rc = SetupEndpoint(module, deviceEndpoint, deviceIndex);
+	if (rc < 0)
+		return rc;
+
+	u8 xfer_type = deviceEndpoint->Attributes & USB_ENDPOINT_XFERTYPE_MASK;
+	if (xfer_type == USB_ENDPOINT_XFER_ISOC)
+	{
+		AppendEndpoint(module, deviceEndpoint->Descriptor);
+	}
+	else if (xfer_type == USB_ENDPOINT_XFER_CONTROL)
+	{
+		AppendControlEndpoint(module, deviceEndpoint->Descriptor);
+	}
+	else if (xfer_type == USB_ENDPOINT_XFER_BULK)
+	{
+		AppendBulkEndpoint(module, deviceEndpoint->Descriptor);
+	}
+	return IPC_SUCCESS;
+}
+
+/* Adds the interfaces and their endpoints. What the device says about the sizes
+ * and numbers doesn't have to be true */
+static int ParseDescriptors(OH1ModuleControl* module, s8 deviceIndex,
+                            const UsbConfigurationDescriptor* configuration, size_t totalLength)
+{
+	const u8* position = (const u8*)configuration;
+	const u8* end = position + totalLength;
 	u8 endpointIndex = 1;
 	u32 usedSlotsMask = 0;
-	UsbDescriptor* lastDescriptor = (UsbDescriptor*)(&configuration->Length + totalLength);
-	u8 interfaceNumber;
-	DeviceEndpoint* deviceEndpoint;
-	UsbDescriptor* descriptor;
-	u8 numberOfEndpoints = 0;
-	u8 alternateSetting;
-	u8 class;
-	u8 protocol;
-	u8 subClass;
+	/* Only the first setting of an interface is used */
+	bool isInterfaceUsed = false;
 
-	for (descriptor = (UsbDescriptor*)((u32)configuration + configuration->Length); descriptor < lastDescriptor;
-	     descriptor = (UsbDescriptor*)((u32)descriptor + descriptor->Header.Length))
+	while (position + sizeof(UsbDescriptorHeader) <= end)
 	{
-		if (numberOfEndpoints == 0)
-		{
-			if (descriptor->Header.DescriptorType != USB_DT_INTERFACE)
-				continue;
+		const UsbDescriptor* descriptor = (const UsbDescriptor*)position;
+		u8 length = descriptor->Header.Length;
+		if (length < sizeof(UsbDescriptorHeader) || position + length > end)
+			break;
 
-			interfaceNumber = descriptor->Interface.InterfaceNumber;
-			if (interfaceNumber > MAX_USB_INTERFACES)
+		if (descriptor->Header.DescriptorType == USB_DT_INTERFACE && length >= USB_DT_INTERFACE_SIZE)
+		{
+			const UsbInterfaceDescriptor* interface = &descriptor->Interface;
+			u8 number = interface->InterfaceNumber;
+
+			isInterfaceUsed = number < MAX_USB_INTERFACES && interface->NumberOfEndpoints != 0 &&
+			                  (usedSlotsMask & 1u << number) == 0;
+			if (isInterfaceUsed)
+			{
+				usedSlotsMask |= 1u << number;
+				AddInterface(deviceIndex, number, interface->AlternateSetting, interface->InterfaceClass,
+				             interface->InterfaceSubClass, interface->InterfaceProtocol);
+			}
+		}
+		else if (descriptor->Header.DescriptorType == USB_DT_ENDPOINT && length >= USB_DT_ENDPOINT_SIZE &&
+		         isInterfaceUsed && (position[2] & USB_ENDPOINT_NUMBER_MASK) != 0)
+		{
+			if (endpointIndex >= MAX_USB_ENDPOINTS)
 				break;
 
-			numberOfEndpoints = descriptor->Interface.NumberOfEndpoints;
-			if (numberOfEndpoints == 0)
-				continue;
-
-			alternateSetting = descriptor->Interface.AlternateSetting;
-			class = descriptor->Interface.InterfaceClass;
-			subClass = descriptor->Interface.InterfaceSubClass;
-			protocol = descriptor->Interface.InterfaceProtocol;
-			if ((1 << interfaceNumber & usedSlotsMask) == 0)
-			{
-				AddInterface(deviceIndex, interfaceNumber, alternateSetting, class, subClass, protocol);
-			}
+			int rc = AddEndpoint(module, deviceIndex, endpointIndex++, position);
+			if (rc < 0)
+				return rc;
 		}
-		else
-		{
-			/* Parse the endpoints defined in this interface */
-			if (descriptor->Header.DescriptorType != USB_DT_ENDPOINT)
-				continue;
-
-			numberOfEndpoints--;
-			if ((1 << interfaceNumber & usedSlotsMask) != 0)
-				continue;
-
-			deviceEndpoint = &Devices[deviceIndex].Endpoints[endpointIndex];
-
-			const u8* epBytes = (const u8*)&descriptor->Endpoint;
-			deviceEndpoint->EndpointAddress = epBytes[2];
-			deviceEndpoint->Attributes = epBytes[3];
-			deviceEndpoint->MaxPacketSize = (u16)(epBytes[4] | ((u16)epBytes[5] << 8));
-			deviceEndpoint->Interval = epBytes[6];
-			SetupEndpoint(module, deviceEndpoint, deviceIndex);
-
-			u8 xfer_type = deviceEndpoint->Attributes & USB_ENDPOINT_XFERTYPE_MASK;
-			if (xfer_type == USB_ENDPOINT_XFER_ISOC)
-			{
-				AppendEndpoint(module, deviceEndpoint->Descriptor);
-			}
-			else if (xfer_type == USB_ENDPOINT_XFER_CONTROL)
-			{
-				AppendControlEndpoint(module, deviceEndpoint->Descriptor);
-			}
-			else if (xfer_type == USB_ENDPOINT_XFER_BULK)
-			{
-				AppendBulkEndpoint(module, deviceEndpoint->Descriptor);
-			}
-			endpointIndex++;
-			if (endpointIndex > MAX_USB_ENDPOINTS)
-				return;
-
-			if (numberOfEndpoints == 0)
-			{
-				/* No more remaining enpoints: interface is defined */
-				usedSlotsMask |= 1 << interfaceNumber;
-			}
-		}
+		position += length;
 	}
+	return IPC_SUCCESS;
 }
 
 static int GetDeviceDescriptor(OH1ModuleControl* module, s8 deviceIndex, s8 outputDeviceIndex, UsbDeviceDescriptor* output)
@@ -591,9 +593,11 @@ static int ConfigureDevice(OH1ModuleControl* module, s8 deviceIndex, UsbDeviceDe
 		message->Oh1.DeviceIndex = deviceIndex;
 		rc = SendControlMessage(module, deviceIndex, message);
 		if (rc == 0)
-			ParseDescriptors(module, deviceIndex, configurationReply, total_length);
+			rc = ParseDescriptors(module, deviceIndex, configurationReply, total_length);
 
 		OSFreeMemory(_moduleHeap, configurationReply);
+		if (rc != 0)
+			return rc;
 	}
 	u8 conf_value = configuration->ConfigurationValue;
 	memset(_controlRequest, 0, sizeof(*_controlRequest));
@@ -836,7 +840,11 @@ int ProcessControlMessage(OH1ModuleControl* module, IpcMessage* ipcMessage)
 	controlMessage->Oh1.Data = vector[6].Data;
 	controlMessage->Oh1.Endpoint = *(u8*)vector[5].Data;
 	controlMessage->Oh1.DeviceIndex = (s8)request->FileDescriptor;
-	return SendControlMessageAsync(module, controlMessage, ipcMessage, -1, *(s8*)((int)&request->FileDescriptor + 3));
+	int rc = SendControlMessageAsync(module, controlMessage, ipcMessage, -1, *(s8*)((int)&request->FileDescriptor + 3));
+	if (rc < 0)
+		OSFreeMemory(_moduleHeap, controlMessage);
+
+	return rc;
 }
 
 int ProcessInterruptBlockMessage(OH1ModuleControl* module, IpcMessage* ipcMessage)
@@ -871,7 +879,7 @@ int ProcessInterruptBlockMessage(OH1ModuleControl* module, IpcMessage* ipcMessag
 	}
 
 	u16 length = *(u16*)vector[1].Data;
-	if (length != vector[2].Length || (length != 0 && !vector[2].Data))
+	if (length != vector[2].Length || (length != 0 && !vector[2].Data) || !IsTransferPossible(vector[2].Data, length))
 	{
 		return IPC_EINVAL;
 	}
@@ -1015,7 +1023,7 @@ int SuspendDevice(OH1ModuleControl* module, u8 port)
 {
 	volatile OhciRegs* regs;
 
-	if (port > module->NumberOfDownstreamPorts)
+	if (port >= module->NumberOfDownstreamPorts)
 		return IPC_EINVAL;
 
 	regs = module->HardwareRegisters;
@@ -1034,7 +1042,7 @@ int ResumeDevice(OH1ModuleControl* module, u8 port)
 {
 	volatile OhciRegs* regs;
 
-	if (port > module->NumberOfDownstreamPorts)
+	if (port >= module->NumberOfDownstreamPorts)
 		return IPC_EINVAL;
 
 	regs = module->HardwareRegisters;
