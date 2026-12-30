@@ -12,6 +12,9 @@ https://negix.net/trac/pdclib
 
 #include "string.h"
 
+// GCC knows what the loops in here do and replaces them with a call to the function that they are in, strlen would never end
+#pragma GCC optimize("no-tree-loop-distribute-patterns")
+
 char* strstr(const char* str, const char* substr)
 {
 	size_t i;
