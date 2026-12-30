@@ -593,6 +593,9 @@ s32 InitializeMemory(void)
 	DomainAccessControlTable[1] |= DOMAIN_VALUE(1, DOMAIN_CLIENT);
 	DomainAccessControlTable[2] |= DOMAIN_VALUE(2, DOMAIN_CLIENT);
 	DomainAccessControlTable[3] |= DOMAIN_VALUE(3, DOMAIN_CLIENT);
+	DomainAccessControlTable[4] |= DOMAIN_VALUE(4, DOMAIN_CLIENT);
+	DomainAccessControlTable[5] |= DOMAIN_VALUE(5, DOMAIN_CLIENT);
+	DomainAccessControlTable[6] |= DOMAIN_VALUE(6, DOMAIN_CLIENT);
 	DomainAccessControlTable[7] |= DOMAIN_VALUE(7, DOMAIN_CLIENT);
 	DomainAccessControlTable[14] |= DOMAIN_VALUE(14, DOMAIN_CLIENT);
 

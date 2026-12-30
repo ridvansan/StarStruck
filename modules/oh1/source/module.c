@@ -23,7 +23,7 @@ IOS. oh1 - usb ohci implementation in ios
 #define OH1_TRANSFER_SIZE (0x1000)
 static OhciEndpointDescriptor* _ohciInterruptEndpoints = OH1_TRANSFER_BASE;
 static USBControlMessage* _controlRequest = NULL;
-static u8 _endpointIndexes[] = { 62, 60, 56, 48, 32 };
+static u8 _endpointIndexes[] = { 62, 60, 56, 48, 32, 0 };
 
 static void EnableModuleInterrupts(OH1ModuleControl* module)
 {
@@ -113,7 +113,7 @@ static int ResetDevice(OH1ModuleControl* module, u8 port)
 {
 	int attempts = 4;
 
-	if (module->HardwareRegisters->RootHubPortStatus[port] & RH_PS_WII31)
+	if (module->HardwareRegisters->RootHubPortStatus[port] & RH_PS_CCS)
 	{
 		module->HardwareRegisters->RootHubPortStatus[port] = RH_PS_PRS;
 		SleepModule(module, 20000);
@@ -211,10 +211,10 @@ static s8 GetAvailableDeviceIndex(OH1ModuleControl* module, u8 port, u8 zero, bo
 		endpoint->Tail = swappedTransfer;
 		endpoint->Head = swappedTransfer;
 		endpoint->Next = NULL;
-		/* TODO double check this: what's the relationship between being a
-		 * low-speed device and the endpoint number? Maybe we misunderstood
-		 * something in ghidra... */
-		endpoint->dw0 = swap_u32(ED_SET(MPS, size) | ED_SET(EN, isLowSpeedDevice & 1));
+		u32 dw0 = ED_SET(MPS, size);
+		if (isLowSpeedDevice)
+			dw0 |= ED_LOWSPEED;
+		endpoint->dw0 = swap_u32(dw0);
 		AppendControlEndpoint(module, endpoint);
 		return deviceIndex;
 	}
@@ -277,10 +277,7 @@ static int SetupEndpoint(OH1ModuleControl* module, DeviceEndpoint* deviceEndpoin
 	}
 	else
 	{
-		/* TODO investigate: this is weird. We'd expect it to set the
-		 * endpoint direction to ED_OUT (0x800), instead this is setting the
-		 * EndpointNumber (EN) field to 2 (the EN field starts at bit 7). */
-		dw0 = 0x100;
+		dw0 = ED_OUT;
 	}
 	dw0 |= ED_SET(EN, deviceEndpoint->EndpointAddress) | ED_SET(FA, deviceIndex) |
 	       ED_SET(MPS, deviceEndpoint->MaxPacketSize) | ED_SKIP | ED_WII31;
@@ -474,10 +471,11 @@ static void ParseDescriptors(OH1ModuleControl* module, s8 deviceIndex,
 
 			deviceEndpoint = &Devices[deviceIndex].Endpoints[endpointIndex];
 
-			deviceEndpoint->EndpointAddress = descriptor->Endpoint.EndpointAddress;
-			deviceEndpoint->Attributes = descriptor->Endpoint.Attributes;
-			deviceEndpoint->MaxPacketSize = descriptor->Endpoint.MaxPacketSize;
-			deviceEndpoint->Interval = descriptor->Endpoint.Interval;
+			const u8* epBytes = (const u8*)&descriptor->Endpoint;
+			deviceEndpoint->EndpointAddress = epBytes[2];
+			deviceEndpoint->Attributes = epBytes[3];
+			deviceEndpoint->MaxPacketSize = (u16)(epBytes[4] | ((u16)epBytes[5] << 8));
+			deviceEndpoint->Interval = epBytes[6];
 			SetupEndpoint(module, deviceEndpoint, deviceIndex);
 
 			u8 xfer_type = deviceEndpoint->Attributes & USB_ENDPOINT_XFERTYPE_MASK;
@@ -679,7 +677,7 @@ int InitialiseModule(OH1ModuleControl* module)
 			for (int index_in_level = 0; index_in_level < numberOfEntriesInLevel; index_in_level++)
 			{
 				index = baseIndex + index_in_level;
-				_ohciInterruptEndpoints[index_in_level].dw0 = (baseIndex == 0) ? 0 : swap_u32(ED_SKIP);
+				_ohciInterruptEndpoints[index].dw0 = swap_u32(ED_SKIP);
 
 				relIndexOfNext = index_in_level % (numberOfEntriesInLevel / 2);
 				indexOfNext = relIndexOfNext + baseIndexOfNext;
@@ -690,9 +688,10 @@ int InitialiseModule(OH1ModuleControl* module)
 		baseIndex += numberOfEntriesInLevel;
 		numberOfEntriesInLevel /= 2;
 		baseIndexOfNext += numberOfEntriesInLevel;
-		numberOfEntriesInLevel = numberOfEntriesInLevel;
 	}
 	while (numberOfEntriesInLevel > 1);
+	_ohciInterruptEndpoints[62].dw0 = swap_u32(ED_SKIP);
+	_ohciInterruptEndpoints[62].Next = NULL;
 
 	module->EndpointDescriptors = _ohciInterruptEndpoints;
 	return 0;
@@ -859,7 +858,7 @@ int ProcessInterruptBlockMessage(OH1ModuleControl* module, IpcMessage* ipcMessag
 	const IoctlvMessage* ioctlv = &request->Message.Ioctlv;
 	num_in = ioctlv->InputArgc;
 	num_io = ioctlv->IoArgc;
-	if (num_in != 2 || num_io == 1)
+	if (num_in != 2 || num_io != 1)
 	{
 		printk("readcount[%u], writecount[%u] bad\n", num_in, num_io);
 		return IPC_EINVAL;
@@ -1007,7 +1006,7 @@ void HandleStatusChange(OH1ModuleControl* module, int /*unused*/)
 			HandleDisconnection(module, portIndex);
 		}
 		// ConnectStatusChange and PortEnableStatusChange
-		regs->RootHubPortStatus[portIndex] = RH_PS_PESC & RH_PS_CSC;
+		regs->RootHubPortStatus[portIndex] = RH_PS_PESC | RH_PS_CSC;
 	}
 	regs->EnableInterrupts = OHCI_INTR_RHSC;
 }
@@ -1039,11 +1038,8 @@ int ResumeDevice(OH1ModuleControl* module, u8 port)
 		return IPC_EINVAL;
 
 	regs = module->HardwareRegisters;
-	if (regs->RootHubPortStatus[port] & RH_PS_PSS &&
-	    /* This gcc warning indeed reveals a bug: RH_PS_PSS is 0x4, so there's
-		 * no way that the and'ed value can be equal to 1.
-		 * TODO: fix it later, after checking that it brings no regressions. */
-	    (regs->RootHubPortStatus[port] = RH_PS_POCI, (regs->RootHubPortStatus[port] & RH_PS_PSS) == 1))
+	if ((regs->RootHubPortStatus[port] & RH_PS_PSS) &&
+	    (regs->RootHubPortStatus[port] = RH_PS_POCI, (regs->RootHubPortStatus[port] & RH_PS_PSS) != 0))
 		return IPC_UNKNOWN;
 
 	return IPC_SUCCESS;

@@ -219,7 +219,7 @@ static int HandleIoctlv(OH1ModuleControl* module, IpcMessage* message, bool* isA
 		if (ioctlv->InputArgc != 1 || ioctlv->IoArgc != 1 || !vector[0].Data || !vector[1].Data)
 			return IPC_EINVAL;
 
-		u32 queryPort = *(u32*)vector[0].Data;
+		u8 queryPort = *(u8*)vector[0].Data;
 		u32* outptr = (u32*)vector[1].Data;
 		if (vector[0].Length == 1 && vector[1].Length == 4 && queryPort < module->NumberOfDownstreamPorts)
 		{
@@ -267,8 +267,7 @@ static int HandleIoctlv(OH1ModuleControl* module, IpcMessage* message, bool* isA
 		u8 iface_class = *(u8*)vector[1].Data;
 		DeviceListEntry* dest_ptr = (DeviceListEntry*)vector[3].Data;
 		result = PopulateDeviceList(dest_ptr, num_elements, iface_class, count);
-		/* TODO: shouldn't this pass "num_elements * sizeof(DeviceListEntry)"? */
-		OSDCFlushRange(vector[3].Data, num_elements);
+		OSDCFlushRange(vector[3].Data, num_elements * sizeof(DeviceListEntry));
 		OSDCFlushRange(count, sizeof(*count));
 	}
 	else
@@ -379,7 +378,7 @@ static int WorkerThread(OH1ModuleControl* module)
 				td_next = swap_ptr(lastTransfer->std.Next);
 				IORequestPacket* ioRequest = lastTransfer->IORequestPacket;
 				ioRequest->Counter--;
-				u32 conditionCode = TD_GET(CC, lastTransfer->std.dw0);
+				u32 conditionCode = TD_GET(CC, swap_u32(lastTransfer->std.dw0));
 				if (conditionCode == 0)
 				{
 					length = lastTransfer->Length;

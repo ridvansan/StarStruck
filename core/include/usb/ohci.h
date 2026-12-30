@@ -29,15 +29,15 @@ IOS. printk - printk implementation in ios
 #define ED_LOWSPEED          (1U << 13)
 /* Direction */
 #define ED_DIR_SHIFT         11
-#define ED_DIR_MASK          (0x03 << ED_DIR_SHIFT)
-#define ED_OUT               (0x01 << ED_DIR_SHIFT)
-#define ED_IN                (0x02 << ED_DIR_SHIFT)
+#define ED_DIR_MASK          0x03U
+#define ED_OUT               (0x01U << ED_DIR_SHIFT)
+#define ED_IN                (0x02U << ED_DIR_SHIFT)
 /* EndpointNumber */
 #define ED_EN_SHIFT          7
-#define ED_EN_MASK           (0x0f << ED_EN_SHIFT)
+#define ED_EN_MASK           0x0fU
 /* FunctionAddress */
 #define ED_FA_SHIFT          0
-#define ED_FA_MASK           (0x7f << ED_FA_SHIFT)
+#define ED_FA_MASK           0x7fU
 /* Head */
 #define ED_C                 (0x02U) /* toggle carry */
 #define ED_H                 (0x01U) /* halted */

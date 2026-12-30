@@ -85,7 +85,7 @@ s8 GetDeviceIndex(u16 vid, u16 pid)
 
 int GetDeviceVendorAndProduct(s8 deviceIndex, u16* vendor, u16* product)
 {
-	if (deviceIndex > MAX_USB_DEVICES || Devices[deviceIndex].DeviceType == DEV_TYPE_NONE)
+	if (deviceIndex < 0 || deviceIndex >= MAX_USB_DEVICES || Devices[deviceIndex].DeviceType == DEV_TYPE_NONE)
 		return IPC_EINVAL;
 
 	if (vendor)
