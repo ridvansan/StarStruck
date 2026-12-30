@@ -90,6 +90,8 @@ void Keyring_Init(void);
 void Keyring_ClearEntryData(u32 keyEntryHandle);
 s16 Keyring_GetKeyIndexFitSize(const u32 keySize);
 s32 Keyring_GetHandleFitSize(u32* keyHandle, const u32 keySize);
+s32 Keyring_CreateKey(u32* keyHandle, KeyType type, KeySubtype subtype);
+s32 Keyring_DeleteKey(u32 keyHandle);
 
 s32 Keyring_FindKeySize(u32* keySize, u32 keyHandle);
 s32 Keyring_GetSignatureSize(u32* signatureSize, u32 keyHandle);

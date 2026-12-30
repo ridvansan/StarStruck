@@ -29,6 +29,10 @@ SECTIONS
 		hmac*(.dynbss .gnu.linkonce.b* .bss* COMMON)
 		iosc*(.dynbss .gnu.linkonce.b* .bss* COMMON)
 		keyring*(.dynbss .gnu.linkonce.b* .bss* COMMON)
+		bigint*(.dynbss .gnu.linkonce.b* .bss* COMMON)
+		curvePoint*(.dynbss .gnu.linkonce.b* .bss* COMMON)
+		uint233*(.dynbss .gnu.linkonce.b* .bss* COMMON)
+		wideUint233*(.dynbss .gnu.linkonce.b* .bss* COMMON)
 		. = ALIGN(4);
 	} > crypto :crypto
 
@@ -40,6 +44,10 @@ SECTIONS
 		hmac*(.text .text.* .gnu.linkonce.t*)
 		iosc*(.text .text.* .gnu.linkonce.t*)
 		keyring*(.text .text.* .gnu.linkonce.t*)
+		bigint*(.text .text.* .gnu.linkonce.t*)
+		curvePoint*(.text .text.* .gnu.linkonce.t*)
+		uint233*(.text .text.* .gnu.linkonce.t*)
+		wideUint233*(.text .text.* .gnu.linkonce.t*)
 		. = ALIGN(4);
 		*(.crypto.data*)
 		aes*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
@@ -47,6 +55,10 @@ SECTIONS
 		hmac*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
 		iosc*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
 		keyring*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
+		bigint*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
+		curvePoint*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
+		uint233*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
+		wideUint233*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
 		. = ALIGN(4);
 	} > crypto :crypto
 }

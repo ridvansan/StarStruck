@@ -18,6 +18,7 @@
 #include "crypto/aes.h"
 #include "crypto/iosc_helpers.h"
 #include "crypto/iosc.h"
+#include "crypto/iosc_aes.h"
 #include "crypto/iosc_hash.h"
 #include "crypto/iosc_ecdh.h"
 #include "crypto/otp.h"
@@ -97,119 +98,6 @@ static inline s32 IOSC_CheckCurrentProcessCanReadWrite(const void* ptr, u32 size
 	return CheckMemoryPointer(ptr, size, 4, CurrentThread->ProcessId, 0);
 }
 
-static s32 _IOSC_Decrypt(const u32 keyHandle, void* ivData, const void* inputData, const u32 dataSize,
-                         void* outputData, const s32 MessageQueueId, IpcMessage* message)
-{
-	if (((u32)inputData & 0x1F) != 0 || ((u32)outputData & 0x1F) != 0)
-		return -2016;
-
-	void* keyBlob = AllocateOnHeap(KernelHeapId, sizeof(AESBlock));
-	if (keyBlob == NULL)
-		return IPC_ENOMEM;
-
-	s32 ret = 0;
-	IoctlvMessageData* messageData = (IoctlvMessageData*)AllocateOnHeap(KernelHeapId, 0x20);
-	if (messageData == NULL)
-	{
-		ret = IPC_ENOMEM;
-		goto _aes_decrypt_error_return;
-	}
-
-	u32 keyRingSize = 0;
-	ret = Keyring_FindKeySize(&keyRingSize, keyHandle);
-	if (ret != 0)
-		goto _aes_decrypt_error_return;
-
-	ret = Keyring_GetKey(keyHandle, keyBlob, keyRingSize);
-	if (ret != 0)
-	{
-		ret = IPC_INTERNALFAIL;
-		goto _aes_decrypt_error_return;
-	}
-
-	messageData->Data = (void*)inputData;
-	messageData->Length = dataSize;
-	messageData[1].Data = keyBlob;
-	messageData[1].Length = sizeof(AESBlock);
-	messageData[2].Data = outputData;
-	messageData[2].Length = dataSize;
-	messageData[3].Data = ivData;
-	messageData[3].Length = sizeof(AESBlock);
-
-	ret = MessageQueueId == -1 ? DispatchIoctlv(AES_STATIC_FILEDESC, AES_DECRYPT, 2, 2, messageData) :
-	                             DispatchIoctlvAsync(AES_STATIC_FILEDESC, AES_DECRYPT, 2, 2, messageData,
-	                                                 MessageQueueId, (IpcMessage*)message);
-
-	// On success, aes owns keyBlob and messageData and will free them.
-	if (ret == IPC_SUCCESS)
-		return IPC_SUCCESS;
-
-_aes_decrypt_error_return:
-	if (keyBlob)
-		FreeOnHeap(KernelHeapId, keyBlob);
-
-	if (messageData)
-		FreeOnHeap(KernelHeapId, messageData);
-
-	return ret;
-}
-static s32 _IOSC_Encrypt(const u32 keyHandle, void* ivData, const void* inputData, const u32 dataSize,
-                         void* outputData, const s32 MessageQueueId, IpcMessage* message)
-{
-	if (((u32)inputData & 0x1F) != 0 || ((u32)outputData & 0x1F) != 0)
-		return -2016;
-
-	void* keyBlob = AllocateOnHeap(KernelHeapId, sizeof(AESBlock));
-	if (keyBlob == NULL)
-		return IPC_ENOMEM;
-
-	s32 ret = 0;
-	IoctlvMessageData* messageData = (IoctlvMessageData*)AllocateOnHeap(KernelHeapId, 0x20);
-	if (messageData == NULL)
-	{
-		ret = IPC_ENOMEM;
-		goto _aes_encrypt_error_return;
-	}
-
-	u32 keyRingSize = 0;
-	ret = Keyring_FindKeySize(&keyRingSize, keyHandle);
-	if (ret != 0)
-		goto _aes_encrypt_error_return;
-
-	ret = Keyring_GetKey(keyHandle, keyBlob, keyRingSize);
-	if (ret != 0)
-	{
-		ret = IPC_INTERNALFAIL;
-		goto _aes_encrypt_error_return;
-	}
-
-	messageData->Data = (void*)inputData;
-	messageData->Length = dataSize;
-	messageData[1].Data = keyBlob;
-	messageData[1].Length = sizeof(AESBlock);
-	messageData[2].Data = outputData;
-	messageData[2].Length = dataSize;
-	messageData[3].Data = ivData;
-	messageData[3].Length = sizeof(AESBlock);
-
-	ret = MessageQueueId == -1 ? DispatchIoctlv(AES_STATIC_FILEDESC, AES_ENCRYPT, 2, 2, messageData) :
-	                             DispatchIoctlvAsync(AES_STATIC_FILEDESC, AES_ENCRYPT, 2, 2, messageData,
-	                                                 MessageQueueId, (IpcMessage*)message);
-
-	// On success, aes owns keyBlob and messageData and will free them.
-	if (ret == IPC_SUCCESS)
-		return IPC_SUCCESS;
-
-_aes_encrypt_error_return:
-	if (keyBlob)
-		FreeOnHeap(KernelHeapId, keyBlob);
-
-	if (messageData)
-		FreeOnHeap(KernelHeapId, messageData);
-
-	return ret;
-}
-
 static s32 _IOSC_ImportPublicKey(const void* keyData, const void* metadata, u32 keyHandle)
 {
 	KeyType keyType = PrivateKey;
@@ -244,55 +132,6 @@ static s32 _IOSC_ImportPublicKey(const void* keyData, const void* metadata, u32 
 	return IPC_SUCCESS;
 }
 
-static s32 IOSC_SetNewKeyKind(u32* keyHandle, KeyType type, KeySubtype subtype)
-{
-	u32 size = 0;
-	s32 ret = Keyring_GetKeySizeFromType(type, subtype, &size);
-	if (ret != IPC_SUCCESS)
-		return IOSC_FAIL_ALLOC;
-
-	ret = Keyring_GetHandleFitSize(keyHandle, size);
-	if (ret != IPC_SUCCESS)
-		return IOSC_FAIL_ALLOC;
-
-	ret = Keyring_SetKeyKind(*keyHandle, (KeyKind){ .Type = type, .Subtype = subtype });
-	if (ret != IPC_SUCCESS)
-		return IOSC_FAIL_ALLOC;
-
-	return IPC_SUCCESS;
-}
-static s32 IOSC_DeleteKeyringEntry(u32 keyHandle)
-{
-	if (keyHandle >= KEYRING_METADATA_TOTAL_ENTRIES)
-		return IOSC_EINVAL;
-
-	if (!KeyringMetadata[keyHandle].IsUsed)
-		return IOSC_EINVAL;
-
-	KeyringMetadata[keyHandle].IsUsed = 0;
-	s16 keyringIndex = KeyringMetadata[keyHandle].KeyringIndex;
-	if (keyringIndex == -1)
-		return IPC_SUCCESS;
-
-	if (keyringIndex >= KEYRING_TOTAL_ENTRIES)
-		return IOSC_EINVAL;
-
-	while (keyringIndex < KEYRING_TOTAL_ENTRIES)
-	{
-		if (!KeyringEntries[keyringIndex].IsUsed)
-			return IOSC_EINVAL;
-
-		KeyringEntries[keyringIndex].IsUsed = 0;
-		const s16 nextKeyringIndex = (s16)KeyringEntries[keyringIndex].KeyNextPartIndex;
-		Keyring_ClearEntryData((u16)keyringIndex);
-
-		keyringIndex = nextKeyringIndex;
-		if (keyringIndex == 0)
-			break;
-	}
-
-	return IPC_SUCCESS;
-}
 static s32 IOSC_DeleteCustomKey(u32 keyHandle)
 {
 	if (keyHandle < KEYRING_CUSTOM_START_INDEX)
@@ -301,7 +140,7 @@ static s32 IOSC_DeleteCustomKey(u32 keyHandle)
 	if (keyHandle == RSA4096_ROOTKEY)
 		return IOSC_EACCES;
 
-	if (IOSC_DeleteKeyringEntry(keyHandle) != IPC_SUCCESS)
+	if (Keyring_DeleteKey(keyHandle) != IPC_SUCCESS)
 		return IOSC_FAIL_ALLOC;
 
 	return IPC_SUCCESS;
@@ -603,7 +442,7 @@ static s32 _IOSC_ImportSecretKeyInner(u32 importedHandle, u32 verifyHandle, u32 
 		u32 decryptSize = importedKeySize;
 		if ((decryptSize & 0xf) != 0)
 			decryptSize = (decryptSize + 0x10) & 0xfffffff0;
-		ret = _IOSC_Decrypt(decryptHandle, (void*)ivData, keyBuffer, decryptSize, TemporaryBuffer, -1, NULL);
+		ret = DecryptData(decryptHandle, (void*)ivData, keyBuffer, decryptSize, TemporaryBuffer, -1, NULL);
 		if (ret == IPC_SUCCESS)
 		{
 			ret = Keyring_SetKey(importedHandle, TemporaryBuffer, importedKeySize);
@@ -896,7 +735,7 @@ s32 IOSC_CreateObject(u32* keyHandle, KeyType type, KeySubtype subtype)
 		if (ret != IPC_SUCCESS)
 			break;
 
-		ret = IOSC_SetNewKeyKind(keyHandle, type, subtype);
+		ret = Keyring_CreateKey(keyHandle, type, subtype);
 		if (ret != IPC_SUCCESS)
 			break;
 
@@ -1102,7 +941,7 @@ static inline s32 IOSC_EncryptInner(const u32 keyHandle, void* ivData, const voi
 		if (ret != IPC_SUCCESS)
 			break;
 
-		ret = _IOSC_Encrypt(keyHandle, ivData, inputData, dataSize, outputData, messageQueueId, message);
+		ret = EncryptData(keyHandle, ivData, inputData, dataSize, outputData, messageQueueId, message);
 	}
 	while (0);
 
@@ -1133,7 +972,7 @@ static inline s32 IOSC_DecryptInner(const u32 keyHandle, void* ivData, const voi
 		if (ret != IPC_SUCCESS)
 			break;
 
-		ret = _IOSC_Decrypt(keyHandle, ivData, inputData, dataSize, outputData, messageQueueId, message);
+		ret = DecryptData(keyHandle, ivData, inputData, dataSize, outputData, messageQueueId, message);
 	}
 	while (0);
 

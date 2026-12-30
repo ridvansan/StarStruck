@@ -172,6 +172,56 @@ s32 Keyring_GetHandleFitSize(u32* keyHandle, const u32 keySize)
 	return IOSC_FAIL_ALLOC;
 }
 
+s32 Keyring_CreateKey(u32* keyHandle, KeyType type, KeySubtype subtype)
+{
+	u32 size = 0;
+	s32 ret = Keyring_GetKeySizeFromType(type, subtype, &size);
+	if (ret != IPC_SUCCESS)
+		return IOSC_FAIL_ALLOC;
+
+	ret = Keyring_GetHandleFitSize(keyHandle, size);
+	if (ret != IPC_SUCCESS)
+		return IOSC_FAIL_ALLOC;
+
+	ret = Keyring_SetKeyKind(*keyHandle, (KeyKind){ .Type = type, .Subtype = subtype });
+	if (ret != IPC_SUCCESS)
+		return IOSC_FAIL_ALLOC;
+
+	return IPC_SUCCESS;
+}
+s32 Keyring_DeleteKey(u32 keyHandle)
+{
+	if (keyHandle >= KEYRING_METADATA_TOTAL_ENTRIES)
+		return IOSC_EINVAL;
+
+	if (!KeyringMetadata[keyHandle].IsUsed)
+		return IOSC_EINVAL;
+
+	KeyringMetadata[keyHandle].IsUsed = 0;
+	s16 keyringIndex = KeyringMetadata[keyHandle].KeyringIndex;
+	if (keyringIndex == -1)
+		return IPC_SUCCESS;
+
+	if (keyringIndex >= KEYRING_TOTAL_ENTRIES)
+		return IOSC_EINVAL;
+
+	while (keyringIndex < KEYRING_TOTAL_ENTRIES)
+	{
+		if (!KeyringEntries[keyringIndex].IsUsed)
+			return IOSC_EINVAL;
+
+		KeyringEntries[keyringIndex].IsUsed = 0;
+		const s16 nextKeyringIndex = (s16)KeyringEntries[keyringIndex].KeyNextPartIndex;
+		Keyring_ClearEntryData((u16)keyringIndex);
+
+		keyringIndex = nextKeyringIndex;
+		if (keyringIndex == 0)
+			break;
+	}
+
+	return IPC_SUCCESS;
+}
+
 s32 Keyring_SetKeyMetadata(u32 keyHandle, const void* data)
 {
 	if (keyHandle >= KEYRING_METADATA_TOTAL_ENTRIES)
