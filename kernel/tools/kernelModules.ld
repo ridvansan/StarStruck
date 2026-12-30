@@ -21,27 +21,32 @@ __crypto_size = LENGTH(crypto);
 
 SECTIONS
 {
+	/* every file pattern needs its own section list: "aes* sha*(.bss)" would place all sections of aes*, debug info included */
 	.crypto.bss (NOLOAD):
 	{
-		aes* sha* hmac* iosc* keyring* (.dynbss)
-		aes* sha* hmac* iosc* keyring* (.gnu.linkonce.b*)
-		aes* sha* hmac* iosc* keyring* (.bss*)
-		aes* sha* hmac* iosc* keyring* (COMMON)
+		aes*(.dynbss .gnu.linkonce.b* .bss* COMMON)
+		sha*(.dynbss .gnu.linkonce.b* .bss* COMMON)
+		hmac*(.dynbss .gnu.linkonce.b* .bss* COMMON)
+		iosc*(.dynbss .gnu.linkonce.b* .bss* COMMON)
+		keyring*(.dynbss .gnu.linkonce.b* .bss* COMMON)
 		. = ALIGN(4);
 	} > crypto :crypto
 
 	.crypto : ALIGN(0x40)
 	{
 		*(.crypto.text*)
-		aes* sha* hmac* iosc* keyring* (.text .text.* .gnu.linkonce.t*)
+		aes*(.text .text.* .gnu.linkonce.t*)
+		sha*(.text .text.* .gnu.linkonce.t*)
+		hmac*(.text .text.* .gnu.linkonce.t*)
+		iosc*(.text .text.* .gnu.linkonce.t*)
+		keyring*(.text .text.* .gnu.linkonce.t*)
 		. = ALIGN(4);
 		*(.crypto.data*)
-		aes* sha* hmac* iosc* keyring* (.rodata)
-		aes* sha* hmac* iosc* keyring* (.roda)
-		aes* sha* hmac* iosc* keyring* (.rodata.*)
-		aes* sha* hmac* iosc* keyring* (.data)
-		aes* sha* hmac* iosc* keyring* (.data.*)
-		aes* sha* hmac* iosc* keyring* (.gnu.linkonce.d*)
+		aes*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
+		sha*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
+		hmac*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
+		iosc*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
+		keyring*(.rodata .roda .rodata.* .data .data.* .gnu.linkonce.d*)
 		. = ALIGN(4);
 	} > crypto :crypto
 }
