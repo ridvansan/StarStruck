@@ -47,7 +47,8 @@ static void TestEngines(void)
 {
 	// FIPS 197 and "abc" of FIPS 180
 	const FinalShaHash expectedHash = { 0xA9993E36, 0x4706816A, 0xBA3E2571, 0x7850C26C, 0x9CD0D89D };
-	const u8 expected[] = { 0x69, 0xC4, 0xE0, 0xD8, 0x6A, 0x7B, 0x04, 0x30, 0xD8, 0xCD, 0xB7, 0x80, 0x70, 0xB4, 0xC5, 0x5A };
+	const u8 expected[] = { 0x69, 0xC4, 0xE0, 0xD8, 0x6A, 0x7B, 0x04, 0x30,
+		                    0xD8, 0xCD, 0xB7, 0x80, 0x70, 0xB4, 0xC5, 0x5A };
 	AESBlock key, data, iv = { 0 }, output;
 	ShaContext context;
 	FinalShaHash hash;
@@ -268,10 +269,12 @@ static void TestBadCertificates(void)
 		const u8* certificate = certificates[index].Certificate;
 		const u32 size = certificates[index].Size;
 		MockSetProtectedMemory((u8*)&Buffer + size, sizeof(Buffer) - size, &Buffer, sizeof(Buffer));
-		CHECK_EQUAL(ImportCertificateFrom(certificate, size, certificates[index].SignerHandle, certificates[index].KeyHandle),
+		CHECK_EQUAL(ImportCertificateFrom(certificate, size, certificates[index].SignerHandle,
+		                                  certificates[index].KeyHandle),
 		            IPC_SUCCESS);
 		MockSetProtectedMemory((u8*)&Buffer + size - 1, 1, NULL, 0);
-		CHECK_EQUAL(ImportCertificateFrom(certificate, size, certificates[index].SignerHandle, certificates[index].KeyHandle),
+		CHECK_EQUAL(ImportCertificateFrom(certificate, size, certificates[index].SignerHandle,
+		                                  certificates[index].KeyHandle),
 		            IPC_EINVAL);
 	}
 	MockSetProtectedMemory(&Buffer, sizeof(u32), NULL, 0);
@@ -355,7 +358,8 @@ int main(void)
 	TestOwnership();
 
 	const u32 handles[] = { RootHandle, CaHandle, CpHandle, MsHandle, NgHandle, TitleHandle };
-	for (u32 index = 0; index < ARRAY_LENGTH(handles); index++) CHECK_EQUAL(IOSC_DeleteObject(handles[index]), IPC_SUCCESS);
+	for (u32 index = 0; index < ARRAY_LENGTH(handles); index++)
+		CHECK_EQUAL(IOSC_DeleteObject(handles[index]), IPC_SUCCESS);
 	MockCheckResources();
 
 	const u32 stackUse = MockGetIoscStackUse();

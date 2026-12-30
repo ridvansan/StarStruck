@@ -20,5 +20,6 @@ void ECC_ComputePublicKey(const ECCPrivateKey privateKey, ECCPublicKey* publicKe
 
 // nonce has to be random and may never be used for 2 signatures, that would give the private key away.
 // Returns false when the nonce can not be used (r or s is 0), which does not happen for random numbers
-bool ECDSA_SignHash(const FinalShaHash hash, const ECCPrivateKey privateKey, const ECCPrivateKey nonce, ECCSignature* signature);
+bool ECDSA_SignHash(const FinalShaHash hash, const ECCPrivateKey privateKey, const ECCPrivateKey nonce,
+                    ECCSignature* signature);
 bool ECDSA_VerifyHash(const FinalShaHash hash, const ECCPublicKey* publicKey, const ECCSignature* signature);

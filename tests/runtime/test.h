@@ -14,8 +14,10 @@
 
 // A failed check is printed and counted, the test goes on
 #define CHECK(condition) TestCheck((condition), #condition, __FILE__, __LINE__)
-#define CHECK_EQUAL(actual, expected) TestCheckEqual((s32)(actual), (s32)(expected), #actual, __FILE__, __LINE__)
-#define CHECK_BYTES(actual, expected, size) TestCheckBytes((actual), (expected), (size), #actual, __FILE__, __LINE__)
+#define CHECK_EQUAL(actual, expected) \
+	TestCheckEqual((s32)(actual), (s32)(expected), #actual, __FILE__, __LINE__)
+#define CHECK_BYTES(actual, expected, size) \
+	TestCheckBytes((actual), (expected), (size), #actual, __FILE__, __LINE__)
 
 void TestCheck(bool passed, const char* text, const char* file, s32 line);
 void TestCheckEqual(s32 actual, s32 expected, const char* text, const char* file, s32 line);

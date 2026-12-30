@@ -203,7 +203,8 @@ s32 CreateCertificate(u32 privateKeyHandle, const char* name, ECCCert* certifica
 	strlcpy(unsignedCertificate.Header.Name, name, sizeof(unsignedCertificate.Header.Name));
 	memcpy(unsignedCertificate.PublicKey.Point, &publicKey, sizeof(publicKey));
 
-	ret = HashSignedData(unsignedCertificate.Signature.Issuer, sizeof(ECCCert) - offsetof(ECCCert, Signature.Issuer), hash);
+	ret = HashSignedData(unsignedCertificate.Signature.Issuer,
+	                     sizeof(ECCCert) - offsetof(ECCCert, Signature.Issuer), hash);
 	if (ret != IPC_SUCCESS)
 		return ret;
 

@@ -19,8 +19,8 @@
 #include "filedesc/calls_inner.h"
 #include "memory/heaps.h"
 
-static s32 SendAesRequest(AESCommandTypes command, u32 keyHandle, void* ivData, const void* inputData, u32 dataSize,
-                          void* outputData, s32 messageQueueId, IpcMessage* message)
+static s32 SendAesRequest(AESCommandTypes command, u32 keyHandle, void* ivData, const void* inputData,
+                          u32 dataSize, void* outputData, s32 messageQueueId, IpcMessage* message)
 {
 	if (((u32)inputData & 0x1F) != 0 || ((u32)outputData & 0x1F) != 0)
 		return IOSC_INVALID_ALIGN;

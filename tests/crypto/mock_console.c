@@ -61,8 +61,10 @@ s32 KernelHeapId = HEAP_ID;
 static u32 CountKeys(void)
 {
 	u32 count = 0;
-	for (u32 index = 0; index < KEYRING_METADATA_TOTAL_ENTRIES; index++) count += KeyringMetadata[index].IsUsed;
-	for (u32 index = 0; index < KEYRING_TOTAL_ENTRIES; index++) count += (u32)KeyringEntries[index].IsUsed << 16;
+	for (u32 index = 0; index < KEYRING_METADATA_TOTAL_ENTRIES; index++)
+		count += KeyringMetadata[index].IsUsed;
+	for (u32 index = 0; index < KEYRING_TOTAL_ENTRIES; index++)
+		count += (u32)KeyringEntries[index].IsUsed << 16;
 
 	return count;
 }
@@ -194,9 +196,11 @@ s32 DispatchIoctlv(s32 fd, u32 requestId, u32 vectorInputCount, u32 vectorIOCoun
 		CHECK_EQUAL(vectors[0].Length % sizeof(AESBlock), 0);
 		CHECK_EQUAL((u32)vectors[2].Data & 0x1F, 0);
 		if (requestId == AES_ENCRYPT)
-			SoftwareAesEncrypt(vectors[1].Data, vectors[3].Data, vectors[0].Data, vectors[0].Length, vectors[2].Data);
+			SoftwareAesEncrypt(vectors[1].Data, vectors[3].Data, vectors[0].Data, vectors[0].Length,
+			                   vectors[2].Data);
 		else
-			SoftwareAesDecrypt(vectors[1].Data, vectors[3].Data, vectors[0].Data, vectors[0].Length, vectors[2].Data);
+			SoftwareAesDecrypt(vectors[1].Data, vectors[3].Data, vectors[0].Data, vectors[0].Length,
+			                   vectors[2].Data);
 		FreeOnHeap(KernelHeapId, vectors[1].Data);
 	}
 	else
@@ -211,8 +215,8 @@ s32 DispatchIoctlv(s32 fd, u32 requestId, u32 vectorInputCount, u32 vectorIOCoun
 	return IPC_SUCCESS;
 }
 
-s32 DispatchIoctlvAsync(s32 fd, u32 requestId, u32 vectorInputCount, u32 vectorIOCount, IoctlvMessageData* vectors,
-                        s32 messageQueueId, IpcMessage* message)
+s32 DispatchIoctlvAsync(s32 fd, u32 requestId, u32 vectorInputCount, u32 vectorIOCount,
+                        IoctlvMessageData* vectors, s32 messageQueueId, IpcMessage* message)
 {
 	(void)messageQueueId;
 	(void)message;

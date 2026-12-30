@@ -62,11 +62,13 @@ static void ExpandKey(const AESBlock key, RoundKeys keys)
 	for (u32 round = 1; round <= AES_ROUNDS; round++)
 	{
 		const u8* previous = keys[round - 1];
-		for (u32 index = 0; index < 4; index++) keys[round][index] = previous[index] ^ SBox[previous[12 + (index + 1) % 4]];
+		for (u32 index = 0; index < 4; index++)
+			keys[round][index] = previous[index] ^ SBox[previous[12 + (index + 1) % 4]];
 
 		keys[round][0] ^= constant;
 		constant = Double(constant);
-		for (u32 index = 4; index < sizeof(AESBlock); index++) keys[round][index] = previous[index] ^ keys[round][index - 4];
+		for (u32 index = 4; index < sizeof(AESBlock); index++)
+			keys[round][index] = previous[index] ^ keys[round][index - 4];
 	}
 }
 
@@ -92,7 +94,8 @@ static void MixColumns(AESBlock block, const u8 factors[4])
 	for (u32 index = 0; index < sizeof(AESBlock); index++)
 	{
 		result[index] = 0;
-		for (u32 row = 0; row < 4; row++) result[index] ^= Multiply(block[(index & ~3u) + row], factors[(row - index) & 3]);
+		for (u32 row = 0; row < 4; row++)
+			result[index] ^= Multiply(block[(index & ~3u) + row], factors[(row - index) & 3]);
 	}
 
 	memcpy(block, result, sizeof(result));
@@ -211,7 +214,8 @@ void SoftwareSha1(ShaContext* context, ShaCommandType command, const void* data,
 
 	memcpy(states, context->ShaStates, sizeof(states));
 	context->Length += size * 8;
-	for (; size >= SHA_BLOCK_SIZE; size -= SHA_BLOCK_SIZE, data = (const u8*)data + SHA_BLOCK_SIZE) HashBlock(states, data);
+	for (; size >= SHA_BLOCK_SIZE; size -= SHA_BLOCK_SIZE, data = (const u8*)data + SHA_BLOCK_SIZE)
+		HashBlock(states, data);
 
 	if (command == FinalizeShaState)
 	{

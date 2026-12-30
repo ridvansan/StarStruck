@@ -187,14 +187,29 @@ static bool CheckCondition(uint32_t condition)
 	bool result;
 	switch (condition >> 1)
 	{
-		case 0: result = flagZ; break;
-		case 1: result = flagC; break;
-		case 2: result = flagN; break;
-		case 3: result = flagV; break;
-		case 4: result = flagC && !flagZ; break;
-		case 5: result = flagN == flagV; break;
-		case 6: result = !flagZ && flagN == flagV; break;
-		default: return true;
+		case 0:
+			result = flagZ;
+			break;
+		case 1:
+			result = flagC;
+			break;
+		case 2:
+			result = flagN;
+			break;
+		case 3:
+			result = flagV;
+			break;
+		case 4:
+			result = flagC && !flagZ;
+			break;
+		case 5:
+			result = flagN == flagV;
+			break;
+		case 6:
+			result = !flagZ && flagN == flagV;
+			break;
+		default:
+			return true;
 	}
 	return result != (condition & 1);
 }
@@ -230,9 +245,12 @@ static uint32_t LoadHalfwordOrSigned(uint32_t address, uint32_t type)
 {
 	switch (type)
 	{
-		case 1: return Load16(address);
-		case 2: return (uint32_t)(int32_t)(int8_t)Load8(address);
-		default: return (uint32_t)(int32_t)(int16_t)Load16(address);
+		case 1:
+			return Load16(address);
+		case 2:
+			return (uint32_t)(int32_t)(int8_t)Load8(address);
+		default:
+			return (uint32_t)(int32_t)(int16_t)Load16(address);
 	}
 }
 
@@ -243,18 +261,46 @@ static void DataProcessing(uint32_t op, uint32_t a, uint32_t b, uint32_t destina
 
 	switch (op)
 	{
-		case 0: case 8: result = a & b; break;
-		case 1: case 9: result = a ^ b; break;
-		case 2: case 10: result = Subtract(a, b, setFlags); break;
-		case 3: result = Subtract(b, a, setFlags); break;
-		case 4: case 11: result = Add(a, b, 0, setFlags); break;
-		case 5: result = Add(a, b, flagC, setFlags); break;
-		case 6: result = Add(a, ~b, flagC, setFlags); break;
-		case 7: result = Add(b, ~a, flagC, setFlags); break;
-		case 12: result = a | b; break;
-		case 13: result = b; break;
-		case 14: result = a & ~b; break;
-		default: result = ~b; break;
+		case 0:
+		case 8:
+			result = a & b;
+			break;
+		case 1:
+		case 9:
+			result = a ^ b;
+			break;
+		case 2:
+		case 10:
+			result = Subtract(a, b, setFlags);
+			break;
+		case 3:
+			result = Subtract(b, a, setFlags);
+			break;
+		case 4:
+		case 11:
+			result = Add(a, b, 0, setFlags);
+			break;
+		case 5:
+			result = Add(a, b, flagC, setFlags);
+			break;
+		case 6:
+			result = Add(a, ~b, flagC, setFlags);
+			break;
+		case 7:
+			result = Add(b, ~a, flagC, setFlags);
+			break;
+		case 12:
+			result = a | b;
+			break;
+		case 13:
+			result = b;
+			break;
+		case 14:
+			result = a & ~b;
+			break;
+		default:
+			result = ~b;
+			break;
 	}
 
 	if (logical && setFlags)
@@ -453,22 +499,54 @@ static void ThumbAlu(uint32_t op, uint32_t rd, uint32_t rs)
 
 	switch (op)
 	{
-		case 0: result = a & b; break;
-		case 1: result = a ^ b; break;
-		case 2: result = Shift(LSL, a, b & 0xFF, &carry); break;
-		case 3: result = Shift(LSR, a, b & 0xFF, &carry); break;
-		case 4: result = Shift(ASR, a, b & 0xFF, &carry); break;
-		case 5: regs[rd] = Add(a, b, flagC, true); return;
-		case 6: regs[rd] = Add(a, ~b, flagC, true); return;
-		case 7: result = Shift(ROR, a, b & 0xFF, &carry); break;
-		case 8: SetNZ(a & b); return;
-		case 9: regs[rd] = Subtract(0, b, true); return;
-		case 10: Subtract(a, b, true); return;
-		case 11: Add(a, b, 0, true); return;
-		case 12: result = a | b; break;
-		case 13: result = a * b; break;
-		case 14: result = a & ~b; break;
-		default: result = ~b; break;
+		case 0:
+			result = a & b;
+			break;
+		case 1:
+			result = a ^ b;
+			break;
+		case 2:
+			result = Shift(LSL, a, b & 0xFF, &carry);
+			break;
+		case 3:
+			result = Shift(LSR, a, b & 0xFF, &carry);
+			break;
+		case 4:
+			result = Shift(ASR, a, b & 0xFF, &carry);
+			break;
+		case 5:
+			regs[rd] = Add(a, b, flagC, true);
+			return;
+		case 6:
+			regs[rd] = Add(a, ~b, flagC, true);
+			return;
+		case 7:
+			result = Shift(ROR, a, b & 0xFF, &carry);
+			break;
+		case 8:
+			SetNZ(a & b);
+			return;
+		case 9:
+			regs[rd] = Subtract(0, b, true);
+			return;
+		case 10:
+			Subtract(a, b, true);
+			return;
+		case 11:
+			Add(a, b, 0, true);
+			return;
+		case 12:
+			result = a | b;
+			break;
+		case 13:
+			result = a * b;
+			break;
+		case 14:
+			result = a & ~b;
+			break;
+		default:
+			result = ~b;
+			break;
 	}
 
 	regs[rd] = result;
@@ -522,9 +600,15 @@ static void StepThumb(void)
 				const uint32_t target = high == PC ? readPc : regs[high];
 				switch (code >> 8 & 3)
 				{
-					case 0: regs[high] = target + value; break;
-					case 1: Subtract(target, value, true); return;
-					case 2: regs[high] = value; break;
+					case 0:
+						regs[high] = target + value;
+						break;
+					case 1:
+						Subtract(target, value, true);
+						return;
+					case 2:
+						regs[high] = value;
+						break;
 					default:
 						if (code >> 7 & 1)
 							regs[LR] = regs[PC] | 1;
@@ -537,19 +621,34 @@ static void StepThumb(void)
 			else
 				ThumbAlu(code >> 6 & 15, rd, rs);
 			break;
-		case 0x5:
-		{
+		case 0x5: {
 			const uint32_t address = regs[rs] + regs[ro];
 			switch (code >> 9 & 7)
 			{
-				case 0: Store32(address, regs[rd]); break;
-				case 1: Store16(address, regs[rd]); break;
-				case 2: Store8(address, regs[rd]); break;
-				case 3: regs[rd] = LoadHalfwordOrSigned(address, 2); break;
-				case 4: regs[rd] = Load32(address); break;
-				case 5: regs[rd] = Load16(address); break;
-				case 6: regs[rd] = Load8(address); break;
-				default: regs[rd] = LoadHalfwordOrSigned(address, 3); break;
+				case 0:
+					Store32(address, regs[rd]);
+					break;
+				case 1:
+					Store16(address, regs[rd]);
+					break;
+				case 2:
+					Store8(address, regs[rd]);
+					break;
+				case 3:
+					regs[rd] = LoadHalfwordOrSigned(address, 2);
+					break;
+				case 4:
+					regs[rd] = Load32(address);
+					break;
+				case 5:
+					regs[rd] = Load16(address);
+					break;
+				case 6:
+					regs[rd] = Load8(address);
+					break;
+				default:
+					regs[rd] = LoadHalfwordOrSigned(address, 3);
+					break;
 			}
 			break;
 		}
@@ -607,8 +706,7 @@ static void StepThumb(void)
 			else
 				Fail("unknown instruction 0x%04x", code);
 			break;
-		case 0xC:
-		{
+		case 0xC: {
 			uint32_t address = regs[r8];
 			const bool load = code >> 11 & 1;
 			for (uint32_t index = 0; index < 8; index++)
@@ -634,15 +732,17 @@ static void StepThumb(void)
 				regs[PC] = readPc + (uint32_t)((int32_t)(int8_t)imm8 * 2);
 			break;
 		case 0xE:
-		case 0xF:
-		{
+		case 0xF: {
 			const uint32_t offset = code & 0x7FF;
 			switch (code >> 11 & 3)
 			{
-				case 0: regs[PC] = readPc + (uint32_t)((int32_t)(offset << 21) >> 20); break;
-				case 2: regs[LR] = readPc + (uint32_t)((int32_t)(offset << 21) >> 9); break;
-				default:
-				{
+				case 0:
+					regs[PC] = readPc + (uint32_t)((int32_t)(offset << 21) >> 20);
+					break;
+				case 2:
+					regs[LR] = readPc + (uint32_t)((int32_t)(offset << 21) >> 9);
+					break;
+				default: {
 					const uint32_t target = regs[LR] + offset * 2;
 					regs[LR] = regs[PC] | 1;
 					Exchange((code >> 11 & 3) == 1 ? target & ~3u : target | 1);
@@ -674,7 +774,12 @@ static void LoadProgram(const char* path)
 	fclose(file);
 
 	// a 32 bit big-endian ELF file for ARM
-	if (size < 52 || memcmp(data, "\x7F" "ELF\x01\x02", 6) != 0 || ReadFileWord(data, 18, 2) != 40)
+	if (size < 52 ||
+	    memcmp(data,
+	           "\x7F"
+	           "ELF\x01\x02",
+	           6) != 0 ||
+	    ReadFileWord(data, 18, 2) != 40)
 	{
 		fprintf(stderr, "armsim: %s is not a big-endian ARM program\n", path);
 		exit(2);

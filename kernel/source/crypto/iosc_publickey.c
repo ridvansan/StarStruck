@@ -138,7 +138,8 @@ s32 SignHash(const FinalShaHash hash, u32 privateKeyHandle, ECCSignature* signat
 	if (!IsEccPrivateKey(keyType, keySubtype))
 		return IOSC_INVALID_OBJTYPE;
 
-	if (Keyring_FindKeySize(&keySize, privateKeyHandle) != IPC_SUCCESS || Keyring_GetKey(privateKeyHandle, &key, keySize) != IPC_SUCCESS)
+	if (Keyring_FindKeySize(&keySize, privateKeyHandle) != IPC_SUCCESS ||
+	    Keyring_GetKey(privateKeyHandle, &key, keySize) != IPC_SUCCESS)
 		return IOSC_FAIL_INTERNAL;
 
 	s32 ret = GenerateRandomBytes(nonce, sizeof(nonce));
@@ -158,7 +159,8 @@ static s32 GetRsaKey(u32 keyHandle, u8 modulus[RSA_4096_SIZE], u32 modulusSize, 
 		return IPC_SUCCESS;
 	}
 
-	if (Keyring_GetKey(keyHandle, modulus, modulusSize) != IPC_SUCCESS || Keyring_GetKeyMetadata(keyHandle, exponent) != IPC_SUCCESS)
+	if (Keyring_GetKey(keyHandle, modulus, modulusSize) != IPC_SUCCESS ||
+	    Keyring_GetKeyMetadata(keyHandle, exponent) != IPC_SUCCESS)
 		return IOSC_FAIL_INTERNAL;
 
 	return IPC_SUCCESS;

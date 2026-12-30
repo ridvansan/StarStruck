@@ -44,7 +44,8 @@ u32 GetPpcAccessRights(const char* resourcePath)
 static u32 ReadBits(const u8* data, u32 position, u32 count)
 {
 	u32 value = 0;
-	for (u32 bit = 0; bit < count; bit++, position++) value |= (u32)(data[position / 8] >> (position % 8) & 1) << bit;
+	for (u32 bit = 0; bit < count; bit++, position++)
+		value |= (u32)(data[position / 8] >> (position % 8) & 1) << bit;
 
 	return value;
 }
@@ -71,7 +72,8 @@ s32 SetIpcAccessRights(const u8* rights)
 	const u32 salt = ReadBits(rights, 0, 12);
 	hashTableSalt = ~salt << 16 | salt;
 	hashTableCount = ReadBits(rights, 12, 4);
-	for (u32 index = 0; index < hashTableCount; index++) hashTable[index] = (u8)ReadBits(rights, 16 + index * 5, 5);
+	for (u32 index = 0; index < hashTableCount; index++)
+		hashTable[index] = (u8)ReadBits(rights, 16 + index * 5, 5);
 
 	for (u32 index = 0; index < MAX_RESOURCES; index++)
 		ResourceManagers[index].PpcHasAccessRights = GetPpcAccessRights(ResourceManagers[index].DevicePath);

@@ -38,7 +38,6 @@ bool BigIntSetModulus(BigIntModulus* modulus, const u32* value, u32 words);
 void BigIntModReduce(u32* out, const u32* value, const BigIntModulus* modulus);
 void BigIntModAdd(u32* out, const u32* a, const u32* b, const BigIntModulus* modulus);
 void BigIntModMultiply(u32* out, const u32* a, const u32* b, const BigIntModulus* modulus);
-void BigIntModExponentiate(u32* out, const u32* base, const u32* exponent, u32 exponentWords,
-                           const BigIntModulus* modulus);
+void BigIntModExponentiate(u32* out, const u32* base, const u32* exponent, u32 exponentWords, const BigIntModulus* modulus);
 // out = 1 / value, the modulus has to be a prime above 2. 0 gives 0
 void BigIntModInvert(u32* out, const u32* value, const BigIntModulus* modulus);

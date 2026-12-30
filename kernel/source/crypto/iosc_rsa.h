@@ -23,4 +23,5 @@ extern const u8 RootKeyExponent[RSA_EXPONENT_SIZE];
 
 // checks a PKCS#1 v1.5 signature of a SHA-1 hash. All numbers are big-endian, the modulus and the signature are size bytes.
 // Trailing zero bytes of the exponent are ignored, 01 00 01 00 and 00 01 00 01 are both 65537
-bool RSA_VerifyHash(const FinalShaHash hash, const u8* modulus, const u8 exponent[RSA_EXPONENT_SIZE], const u8* signature, u32 size);
+bool RSA_VerifyHash(const FinalShaHash hash, const u8* modulus, const u8 exponent[RSA_EXPONENT_SIZE],
+                    const u8* signature, u32 size);
