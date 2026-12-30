@@ -16,16 +16,19 @@
 #include "ios/syscalls.h"
 #include "ios/errno.h"
 
-static s32 _fd = -1;
 static u8 _cmd_buf[0x100] ALIGNED(0x20);
 StaticAssert(sizeof(GetAttributesParameters) <= sizeof(_cmd_buf), "GetAttributesParameters too large for _cmd_buf");
 
-static s32 GetFileDescriptor(void)
+// /dev/fs is only open while it handles a command, like in IOS. FS has only a few handles, and they are for the files
+static s32 SendCommand(FSIoctlCommands command, void* input, u32 inputLength, void* output, u32 outputLength)
 {
-	if (_fd < 0)
-		_fd = OSOpenFD("/dev/fs", 0);
+	const s32 fd = OSOpenFD("/dev/fs", 0);
+	if (fd < 0)
+		return fd;
 
-	return _fd;
+	const s32 ret = OSIoctlFD(fd, command, input, inputLength, output, outputLength);
+	OSCloseFD(fd);
+	return ret;
 }
 
 s32 OpenFile(const char* path, AccessMode mode)
@@ -49,34 +52,21 @@ s32 GetFileStats(s32 fd, FileStatistics* out)
 
 s32 ShutdownFileSystem(void)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-	return OSIoctlFD(fd, IOCTL_SHUTDOWN, NULL, 0, NULL, 0);
+	return SendCommand(IOCTL_SHUTDOWN, NULL, 0, NULL, 0);
 }
 
 s32 FormatFileSystem(void)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-	return OSIoctlFD(fd, IOCTL_FORMAT, NULL, 0, NULL, 0);
+	return SendCommand(IOCTL_FORMAT, NULL, 0, NULL, 0);
 }
 
 s32 GetNandStatistics(SFFSStatistics* stats)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-	return OSIoctlFD(fd, IOCTL_GETSTATS, NULL, 0, stats, sizeof(SFFSStatistics));
+	return SendCommand(IOCTL_GETSTATS, NULL, 0, stats, sizeof(SFFSStatistics));
 }
 
 s32 CreateDirectory(const char* path, u8 attrib, u8 owner, u8 group, u8 other)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-
 	if (path == NULL)
 		return FS_EINVAL;
 	u32 len = strnlen(path, MAX_FILE_PATH);
@@ -91,7 +81,7 @@ s32 CreateDirectory(const char* path, u8 attrib, u8 owner, u8 group, u8 other)
 	param->OtherPermissions = other;
 	param->Attributes = attrib;
 
-	return OSIoctlFD(fd, IOCTL_CREATEDIR, param, sizeof(FileOperationsParameter), NULL, 0);
+	return SendCommand(IOCTL_CREATEDIR, param, sizeof(FileOperationsParameter), NULL, 0);
 }
 
 s32 CreateDirectoryRecursive(const char* path, u8 attrib, u8 owner, u8 group, u8 other)
@@ -136,10 +126,6 @@ s32 CreateDirectoryRecursive(const char* path, u8 attrib, u8 owner, u8 group, u8
 
 s32 ReadDirectory(const char* path, char* out_entries, u32* count)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-
 	if (path == NULL || count == NULL)
 		return FS_EINVAL;
 	u32 length = strnlen(path, MAX_FILE_PATH);
@@ -153,7 +139,11 @@ s32 ReadDirectory(const char* path, char* out_entries, u32* count)
 	messageData[0].Data = _cmd_buf;
 	messageData[0].Length = MAX_FILE_PATH;
 
-	s32 ret;
+	s32 ret = OSOpenFD("/dev/fs", 0);
+	if (ret < 0)
+		return ret;
+
+	const s32 fd = ret;
 	u32 count_io = *count;
 	if (out_entries == NULL)
 	{
@@ -172,6 +162,7 @@ s32 ReadDirectory(const char* path, char* out_entries, u32* count)
 		messageData[3].Length = sizeof(u32);
 		ret = OSIoctlvFD(fd, IOCTLV_READDIR, 2, 2, messageData);
 	}
+	OSCloseFD(fd);
 
 	if (ret == IPC_SUCCESS)
 		*count = count_io;
@@ -181,10 +172,6 @@ s32 ReadDirectory(const char* path, char* out_entries, u32* count)
 
 s32 SetAttributes(const char* path, u32 uid, u16 gid, u8 attrib, u8 owner, u8 group, u8 other)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-
 	if (path == NULL)
 		return FS_EINVAL;
 	u32 length = strnlen(path, MAX_FILE_PATH);
@@ -201,15 +188,11 @@ s32 SetAttributes(const char* path, u32 uid, u16 gid, u8 attrib, u8 owner, u8 gr
 	param->OtherPermissions = other;
 	param->Attributes = attrib;
 
-	return OSIoctlFD(fd, IOCTL_SETATTR, param, sizeof(FileOperationsParameter), NULL, 0);
+	return SendCommand(IOCTL_SETATTR, param, sizeof(FileOperationsParameter), NULL, 0);
 }
 
 s32 GetAttributes(const char* path, u32* uid, u16* gid, u32* attrib, u32* owner, u32* group, u32* other)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-
 	if (path == NULL || uid == NULL || gid == NULL || attrib == NULL || owner == NULL || group == NULL || other == NULL)
 		return FS_EINVAL;
 
@@ -221,7 +204,7 @@ s32 GetAttributes(const char* path, u32* uid, u16* gid, u32* attrib, u32* owner,
 	memset(buf, 0, sizeof(GetAttributesParameters));
 	strncpy(buf->Path, path, sizeof(buf->Path) - 1);
 
-	s32 ret = OSIoctlFD(fd, IOCTL_GETATTR, buf->Path, sizeof(buf->Path), &buf->Parameters, sizeof(buf->Parameters));
+	s32 ret = SendCommand(IOCTL_GETATTR, buf->Path, sizeof(buf->Path), &buf->Parameters, sizeof(buf->Parameters));
 	if (ret == 0)
 	{
 		*uid = buf->Parameters.UserId;
@@ -236,10 +219,6 @@ s32 GetAttributes(const char* path, u32* uid, u16* gid, u32* attrib, u32* owner,
 
 s32 DeletePath(const char* path)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-
 	if (path == NULL)
 		return FS_EINVAL;
 	u32 length = strnlen(path, MAX_FILE_PATH);
@@ -249,15 +228,11 @@ s32 DeletePath(const char* path)
 	memset(_cmd_buf, 0, MAX_FILE_PATH);
 	memcpy(_cmd_buf, path, length + 1);
 
-	return OSIoctlFD(fd, IOCTL_DELETE, _cmd_buf, MAX_FILE_PATH, NULL, 0);
+	return SendCommand(IOCTL_DELETE, _cmd_buf, MAX_FILE_PATH, NULL, 0);
 }
 
 s32 RenamePath(const char* source, const char* destination)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-
 	if (source == NULL || destination == NULL)
 		return FS_EINVAL;
 
@@ -271,15 +246,11 @@ s32 RenamePath(const char* source, const char* destination)
 	strncpy(param->Source, source, sizeof(param->Source) - 1);
 	strncpy(param->Destination, destination, sizeof(param->Destination) - 1);
 
-	return OSIoctlFD(fd, IOCTL_RENAME, param, sizeof(FileRenameParameter), NULL, 0);
+	return SendCommand(IOCTL_RENAME, param, sizeof(FileRenameParameter), NULL, 0);
 }
 
 s32 CreateFile(const char* path, u8 attrib, u8 owner, u8 group, u8 other)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-
 	if (path == NULL)
 		return FS_EINVAL;
 	u32 len = strnlen(path, MAX_FILE_PATH);
@@ -294,15 +265,11 @@ s32 CreateFile(const char* path, u8 attrib, u8 owner, u8 group, u8 other)
 	param->OtherPermissions = other;
 	param->Attributes = attrib;
 
-	return OSIoctlFD(fd, IOCTL_CREATEFILE, param, sizeof(FileOperationsParameter), NULL, 0);
+	return SendCommand(IOCTL_CREATEFILE, param, sizeof(FileOperationsParameter), NULL, 0);
 }
 
 s32 SetFileVersionControl(const char* path, u8 version)
 {
-	s32 fd = GetFileDescriptor();
-	if (fd < 0)
-		return fd;
-
 	if (path == NULL)
 		return FS_EINVAL;
 	u32 len = strnlen(path, MAX_FILE_PATH);
@@ -314,7 +281,7 @@ s32 SetFileVersionControl(const char* path, u8 version)
 	strncpy(param->Path, path, sizeof(param->Path) - 1);
 	param->Attributes = version;
 
-	return OSIoctlFD(fd, IOCTL_SETFILEVERCTRL, param, sizeof(FileOperationsParameter), NULL, 0);
+	return SendCommand(IOCTL_SETFILEVERCTRL, param, sizeof(FileOperationsParameter), NULL, 0);
 }
 
 //Create a file and write the data
