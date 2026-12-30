@@ -15,31 +15,47 @@ BUILD  := build
 KERNEL := $(ROOT)/kernel/source
 CRYPTO := $(KERNEL)/crypto
 CURVE  := $(CRYPTO)/ellipticCurve
+ES     := $(ROOT)/modules/es/source
 
-TESTS := bigint ecdsa rsa iosc es_syscalls
+TESTS := bigint ecdsa rsa iosc es_syscalls es
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
+IOSC    := crypto/mock_console.c runtime/mock_kernel.c runtime/software_engines.c \
+           $(ECC) $(CRYPTO)/iosc.c $(CRYPTO)/keyring.c \
+           $(addprefix $(CRYPTO)/iosc_,aes.c certificate.c ecdh.c hash.c prng.c publickey.c rsa.c helpers_asm.s)
 
 bigint_SOURCES := crypto/bigint_test.c $(CRYPTO)/bigint.c
 ecdsa_SOURCES  := crypto/ecdsa_test.c $(ECC)
 rsa_SOURCES    := crypto/rsa_test.c $(CRYPTO)/bigint.c $(CRYPTO)/iosc_rsa.c $(CURVE)/bigint_convert.c
-iosc_SOURCES   := crypto/iosc_test.c crypto/mock_console.c runtime/mock_kernel.c runtime/software_engines.c \
-                  $(ECC) $(CRYPTO)/iosc.c $(CRYPTO)/keyring.c \
-                  $(addprefix $(CRYPTO)/iosc_,aes.c certificate.c ecdh.c hash.c prng.c publickey.c rsa.c helpers_asm.s)
+iosc_SOURCES   := crypto/iosc_test.c $(IOSC)
 
 es_syscalls_SOURCES := kernel/es_syscalls_test.c runtime/mock_kernel.c \
                        $(addprefix $(KERNEL)/,memory/ahb.c messaging/resourceManager.c scheduler/threads.c)
 
-TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
-HEADERS     := $(wildcard runtime/*.h) $(shell find $(KERNEL) $(ROOT)/core/include -name '*.h')
+# es.c is part of es/es_module.c
+es_SOURCES := $(wildcard es/*.c) es/switch_stack.s runtime/test_heap.c $(IOSC) $(ROOT)/core/source/fs/fs.c $(ROOT)/core/source/types.c \
+              $(filter-out $(ES)/es.c,$(shell find $(ES) -name '*.c'))
+es_PARTS   := device titles power tickets contents keys launch memory
+es_CFLAGS  := -iquote $(ES) -Wl,--wrap=RootKeyModulus,--wrap=RSA_VerifyHash
 
-.PHONY: all clean $(TESTS)
+TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
+HEADERS     := $(wildcard runtime/*.h) $(shell find es $(ES) $(KERNEL) $(ROOT)/core/include -name '*.h')
+
+# es is split into parts, so that make -j can run them at the same time
+ES_TESTS := $(addprefix es_,$(es_PARTS))
+
+.PHONY: all clean $(TESTS) $(ES_TESTS)
 
 all: $(TESTS)
 
-$(TESTS): %: $(BUILD)/%.elf $(BUILD)/armsim
+$(filter-out es,$(TESTS)): %: $(BUILD)/%.elf $(BUILD)/armsim
 	@$(BUILD)/armsim $<
+
+es: $(ES_TESTS)
+
+$(ES_TESTS): es_%: $(BUILD)/es.elf $(BUILD)/armsim
+	@$(BUILD)/armsim $< $*
 
 $(BUILD):
 	@mkdir -p $@
@@ -47,17 +63,21 @@ $(BUILD):
 $(BUILD)/armsim: armsim/armsim.c | $(BUILD)
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror $< -o $@
 
-$(BUILD)/%_vectors.h: crypto/generate_vectors.py crypto/reference.py | $(BUILD)
+$(BUILD)/%_vectors.h: crypto/generate_vectors.py crypto/reference.py crypto/vector_tools.py | $(BUILD)
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) $< $* $@
+
+$(BUILD)/es_vectors.h: es/generate_vectors.py crypto/reference.py crypto/vector_tools.py | $(BUILD)
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=crypto $(PYTHON) $< $@
 
 $(BUILD)/bigint.elf: $(BUILD)/bigint_vectors.h
 $(BUILD)/ecdsa.elf: $(BUILD)/ecdsa_vectors.h
 $(BUILD)/rsa.elf: $(BUILD)/rsa_vectors.h
 $(BUILD)/iosc.elf: $(BUILD)/iosc_vectors.h
+$(BUILD)/es.elf: $(BUILD)/es_vectors.h
 
 .SECONDEXPANSION:
 $(BUILD)/%.elf: $$($$*_SOURCES) $(RUNTIME) runtime/test.ld $(HEADERS) | $(BUILD)
-	$(CC) $(TEST_CFLAGS) -nostdlib -Wl,--gc-sections,--no-warn-rwx-segments -T runtime/test.ld \
+	$(CC) $(TEST_CFLAGS) $($*_CFLAGS) -nostdlib -Wl,--gc-sections,--no-warn-rwx-segments -T runtime/test.ld \
 		$(filter %.c,$($*_SOURCES) $(RUNTIME)) -x assembler-with-cpp $(filter %.s,$($*_SOURCES) $(RUNTIME)) -x none -lgcc -o $@
 
 clean:

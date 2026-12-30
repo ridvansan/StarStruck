@@ -21,6 +21,7 @@ enum
 	CommandResetStackUse = 0x100,
 	CommandGetStackUse = 0x101,
 	CommandGetInstructionCount = 0x102,
+	CommandIsPart = 0x103,
 };
 
 u32 SimulatorCall(u32 command, const void* argument);
@@ -90,8 +91,13 @@ u32 TestGetInstructionCount(void)
 	return SimulatorCall(CommandGetInstructionCount, NULL);
 }
 
+bool TestIsPart(const char* name)
+{
+	return SimulatorCall(CommandIsPart, name) != 0;
+}
+
 int TestFinish(const char* name)
 {
 	TestPrint("%s: %u checks, %u failed\n", name, checkCount, failureCount);
-	return failureCount == 0 ? 0 : 1;
+	return checkCount != 0 && failureCount == 0 ? 0 : 1;
 }

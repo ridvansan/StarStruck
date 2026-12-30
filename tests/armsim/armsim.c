@@ -41,6 +41,7 @@ enum
 	CommandResetStackUse = 0x100,
 	CommandGetStackUse = 0x101,
 	CommandGetInstructionCount = 0x102,
+	CommandIsPart = 0x103,
 };
 
 static uint8_t memory[MEMORY_SIZE];
@@ -50,6 +51,8 @@ static bool flagN, flagZ, flagC, flagV, thumb;
 static uint32_t instructionAddress;
 static uint64_t instructionCount;
 static uint32_t stackStart, lowestStack;
+// the part of the test to run, NULL for all of them
+static const char* part;
 
 static void Fail(const char* format, ...)
 {
@@ -214,6 +217,16 @@ static bool CheckCondition(uint32_t condition)
 	return result != (condition & 1);
 }
 
+static bool IsPart(uint32_t name)
+{
+	if (part == NULL)
+		return true;
+
+	uint32_t length = 0;
+	while (part[length] != 0 && Load8(name + length) == (uint8_t)part[length]) length++;
+	return part[length] == 0 && Load8(name + length) == 0;
+}
+
 static void HandleSvc(uint32_t number)
 {
 	if (number != 0xAB)
@@ -235,6 +248,9 @@ static void HandleSvc(uint32_t number)
 			break;
 		case CommandGetInstructionCount:
 			regs[0] = (uint32_t)(instructionCount / 1000);
+			break;
+		case CommandIsPart:
+			regs[0] = IsPart(regs[1]);
 			break;
 		default:
 			Fail("unknown command 0x%x", regs[0]);
@@ -808,12 +824,13 @@ static void LoadProgram(const char* path)
 
 int main(int argc, char** argv)
 {
-	if (argc != 2)
+	if (argc != 2 && argc != 3)
 	{
-		fprintf(stderr, "usage: armsim program.elf\n");
+		fprintf(stderr, "usage: armsim program.elf [part]\n");
 		return 2;
 	}
 
+	part = argc == 3 ? argv[2] : NULL;
 	LoadProgram(argv[1]);
 	while (instructionCount++ < MAX_INSTRUCTIONS)
 	{

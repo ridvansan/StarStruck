@@ -30,5 +30,9 @@ u32 TestGetStackUse(void);
 // instructions executed since the program started, in thousands
 u32 TestGetInstructionCount(void);
 
-// prints the result, the return value is the exit code of main
+// A test that takes long can be split into parts that run at the same time. This is true for the part that was
+// chosen on the command line of armsim, and for every part when there was none
+bool TestIsPart(const char* name);
+
+// prints the result, the return value is the exit code of main. A test without checks fails
 int TestFinish(const char* name);
