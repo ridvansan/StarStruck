@@ -11,6 +11,7 @@
 #pragma once
 
 #include <types.h>
+#include <ios/certificate.h>
 #include <ios/ipc.h>
 #include <ios/keyring.h>
 #include <ios/sha.h>
@@ -54,4 +55,12 @@ s32 IOSC_GenerateHash(const IOSCHashContext* context, const void* inputData, con
                       const u32 chain_flag, void* digest);
 s32 IOSC_GenerateHashAsync(const IOSCHashContext* context, const void* inputData, const u32 inputSize,
                            const u32 chain_flag, void* digest, const s32 messageQueueId, IpcMessage* message);
+s32 IOSC_VerifyPublicKeySign(const void* hash, u32 hashSize, u32 publicKeyHandle, const void* signature);
+s32 IOSC_GeneratePublicKeySign(const void* hash, u32 hashSize, u32 privateKeyHandle, void* signature);
+s32 IOSC_GenerateKey(u32 keyHandle);
+s32 IOSC_ImportCertificate(const Certificate* certificate, u32 signerHandle, u32 publicKeyHandle);
+s32 IOSC_GetDeviceCertificate(ECCCert* certificate);
+s32 IOSC_GenerateCertificate(u32 privateKeyHandle, const char* name, ECCCert* certificate);
+s32 IOSC_SetOwnership(u32 keyHandle, u32 owners);
+s32 IOSC_GetOwnership(u32 keyHandle, u32* owners);
 #endif

@@ -171,17 +171,17 @@ static const SyscallEntry syscall_handlers[] __attribute__((section(".syscalls")
 	SYSCALL(IOSC_Encrypt),               //0x0069
 	SYSCALL(IOSC_DecryptAsync),          //0x006A
 	SYSCALL(IOSC_Decrypt),               //0x006B
-	SYSCALL_NULL,                        //0x006C
+	SYSCALL(IOSC_VerifyPublicKeySign),   //0x006C
 	SYSCALL(IOSC_GenerateBlockMAC),      //0x006D
 	SYSCALL(IOSC_GenerateBlockMACAsync), //0x006E
-	SYSCALL_NULL,                        //0x006F
-	SYSCALL_NULL,                        //0x0070
-	SYSCALL_NULL,                        //0x0071
-	SYSCALL_NULL,                        //0x0072
+	SYSCALL(IOSC_ImportCertificate),     //0x006F
+	SYSCALL(IOSC_GetDeviceCertificate),  //0x0070
+	SYSCALL(IOSC_SetOwnership),          //0x0071
+	SYSCALL(IOSC_GetOwnership),          //0x0072
 	SYSCALL_NULL,                        //0x0073
-	SYSCALL_NULL,                        //0x0074
-	SYSCALL_NULL,                        //0x0075
-	SYSCALL_NULL,                        //0x0076
+	SYSCALL(IOSC_GenerateKey),           //0x0074
+	SYSCALL(IOSC_GeneratePublicKeySign), //0x0075
+	SYSCALL(IOSC_GenerateCertificate),   //0x0076
 	SYSCALL_NULL,                        //0x0077
 	SYSCALL_NULL,                        //0x0078
 	SYSCALL_NULL,                        //0x0079

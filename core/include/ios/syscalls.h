@@ -15,6 +15,7 @@
 #include "types.h"
 #include "ios/ipc.h"
 #include "ios/ahb.h"
+#include "ios/certificate.h"
 #include "ios/keyring.h"
 #include "ios/sha.h"
 #include "ios/iosc.h"
@@ -118,6 +119,18 @@ s32 OSIOSCGenerateBlockMACAsync(IOSCHashContext* context, const void* inputData,
 s32 OSIOSCGenerateHash(IOSCHashContext* context, const void* inputData, u32 inputSize, u32 chain_flag, void* digest);
 s32 OSIOSCGenerateHashAsync(IOSCHashContext* context, const void* inputData, u32 inputSize, u32 chain_flag,
                             void* digest, s32 messageQueueId, IpcMessage* message);
+
+// The hash is a FinalShaHash, the size of the signature depends on the key (see OSIOSCGetSignatureSize)
+s32 OSIOSCVerifyPublicKeySign(const void* hash, u32 hashSize, u32 publicKeyHandle, const void* signature);
+s32 OSIOSCGeneratePublicKeySign(const void* hash, u32 hashSize, u32 privateKeyHandle, void* signature);
+s32 OSIOSCGenerateKey(u32 keyHandle);
+// The certificate has to be 0x40 aligned
+s32 OSIOSCImportCertificate(const void* certificate, u32 signerHandle, u32 publicKeyHandle);
+s32 OSIOSCGetDeviceCertificate(ECCCert* certificate);
+// The name is a buffer of 0x40 bytes
+s32 OSIOSCGenerateCertificate(u32 privateKeyHandle, const char* name, ECCCert* certificate);
+s32 OSIOSCSetOwnership(u32 keyHandle, u32 owners);
+s32 OSIOSCGetOwnership(u32 keyHandle, u32* owners);
 
 // Special IOS syscall to print something to debug device
 void OSPrintk(const char* str);

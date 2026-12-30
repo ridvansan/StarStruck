@@ -18,9 +18,13 @@
 #include "crypto/aes.h"
 #include "crypto/iosc_helpers.h"
 #include "crypto/iosc.h"
+#include "crypto/iosc_access.h"
 #include "crypto/iosc_aes.h"
+#include "crypto/iosc_certificate.h"
 #include "crypto/iosc_hash.h"
 #include "crypto/iosc_ecdh.h"
+#include "crypto/iosc_prng.h"
+#include "crypto/iosc_publickey.h"
 #include "crypto/otp.h"
 #include "crypto/keyring.h"
 #include "crypto/boot2.h"
@@ -47,7 +51,6 @@ typedef struct
 	void* message;
 	s32 messageQueueId;
 	u32 val3;
-	u32 rngSeed;
 } IOSC_InformationHolder;
 
 static IOSC_InformationHolder IOSC_Information;
@@ -74,64 +77,6 @@ static s32 IOSC_DiscardMessageFromQueue(const s32 queueId)
 	s32 ret = ReceiveMessageUnsafe(queueId, (void**)&receivedMessage, None);
 	return ret;
 }
-static inline s32 IOSC_CheckCurrentProcessOwnsKey(u32 keyHandle)
-{
-	if (keyHandle == RSA4096_ROOTKEY)
-		return IPC_SUCCESS;
-
-	u32 ownerProcess = 0;
-	s32 ret = Keyring_GetKeyOwnerProcess(keyHandle, &ownerProcess);
-	if (ret != IPC_SUCCESS)
-		return ret;
-
-	if (((1 << (CurrentThread->ProcessId & 0xff)) & ownerProcess) == 0)
-		return IOSC_EACCES;
-
-	return IPC_SUCCESS;
-}
-static inline s32 IOSC_CheckCurrentProcessCanRead(const void* ptr, u32 size)
-{
-	return CheckMemoryPointer(ptr, size, 3, CurrentThread->ProcessId, 0);
-}
-static inline s32 IOSC_CheckCurrentProcessCanReadWrite(const void* ptr, u32 size)
-{
-	return CheckMemoryPointer(ptr, size, 4, CurrentThread->ProcessId, 0);
-}
-
-static s32 _IOSC_ImportPublicKey(const void* keyData, const void* metadata, u32 keyHandle)
-{
-	KeyType keyType = PrivateKey;
-	KeySubtype keySubtype = AES_128;
-	u32 keySize = 0;
-
-	/* must be a custom slot and not the reserved RSA root key; otherwise deny access early */
-	if (keyHandle < KEYRING_CUSTOM_START_INDEX || keyHandle == RSA4096_ROOTKEY)
-		return IOSC_EACCES;
-
-	/* determine the stored type/subtype for this handle */
-	Keyring_GetKeyTypes(keyHandle, &keyType, &keySubtype);
-	if (keyType != PublicKey)
-		return IOSC_INVALID_OBJTYPE;
-
-	s32 ret = Keyring_FindKeySize(&keySize, keyHandle);
-	if (ret != IPC_SUCCESS)
-		return IOSC_FAIL_INTERNAL;
-
-	ret = Keyring_SetKey(keyHandle, keyData, keySize);
-	if (ret != IPC_SUCCESS)
-		return IOSC_FAIL_INTERNAL;
-
-	/* only accept RSA public keys here (2048 or 4096) */
-	if (keySubtype != RSA_2048 && keySubtype != RSA_4096)
-		return IPC_SUCCESS;
-
-	ret = Keyring_SetKeyMetadata(keyHandle, metadata);
-	if (ret != IPC_SUCCESS)
-		return IOSC_FAIL_INTERNAL;
-
-	return IPC_SUCCESS;
-}
-
 static s32 IOSC_DeleteCustomKey(u32 keyHandle)
 {
 	if (keyHandle < KEYRING_CUSTOM_START_INDEX)
@@ -159,7 +104,7 @@ void IOSC_InitInformation(void)
 	}
 	IOSC_Information.messageQueueId = messageQueueId;
 	IOSC_SEEPROM_UpdatePRNGSeed();
-	IOSC_Information.rngSeed = (u32)IOSC_SEEPROM_GetPRNGSeed();
+	SetRandomSeed((u32)IOSC_SEEPROM_GetPRNGSeed());
 	IOSC_Information.val3 = 0;
 	IOSC_Information.val0 = 0;
 }
@@ -565,7 +510,7 @@ s32 IOSC_ImportPublicKey(const void* keyData, const void* metadata, u32 keyHandl
 		}
 
 		/* Call internal implementation */
-		ret = _IOSC_ImportPublicKey(keyData, metadata, keyHandle);
+		ret = ImportPublicKey(keyData, metadata, keyHandle);
 	}
 	while (0);
 
@@ -1054,6 +999,202 @@ s32 IOSC_GenerateBlockMAC(const IOSCHashContext* context, const void* inputData,
 {
 	return IOSC_GenerateBlockMACInner(context, inputData, inputSize, customData, customDataSize, keyHandle,
 	                                  hmacCommand, signData, -1, NULL);
+}
+
+s32 IOSC_VerifyPublicKeySign(const void* hash, u32 hashSize, u32 publicKeyHandle, const void* signature)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	do
+	{
+		u32 signatureSize = 0;
+
+		keyRet = IOSC_CheckCurrentProcessOwnsKey(publicKeyHandle);
+		if (keyRet != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_INVALID_SIZE;
+		if (hashSize != sizeof(FinalShaHash))
+			break;
+
+		ret = IOSC_CheckCurrentProcessCanRead(hash, hashSize);
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = Keyring_GetSignatureSize(&signatureSize, publicKeyHandle);
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_CheckCurrentProcessCanRead(signature, signatureSize);
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = VerifyHashSignature(hash, publicKeyHandle, signature);
+	}
+	while (0);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+s32 IOSC_GeneratePublicKeySign(const void* hash, u32 hashSize, u32 privateKeyHandle, void* signature)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	do
+	{
+		ECCSignature result;
+
+		keyRet = IOSC_CheckCurrentProcessOwnsKey(privateKeyHandle);
+		if (keyRet != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_INVALID_SIZE;
+		if (hashSize != sizeof(FinalShaHash))
+			break;
+
+		ret = IOSC_CheckCurrentProcessCanRead(hash, hashSize);
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_CheckCurrentProcessCanReadWrite(signature, sizeof(ECCSignature));
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = SignHash(hash, privateKeyHandle, &result);
+		if (ret == IPC_SUCCESS)
+			memcpy(signature, &result, sizeof(result));
+	}
+	while (0);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+s32 IOSC_GenerateKey(u32 keyHandle)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	keyRet = IOSC_CheckCurrentProcessOwnsKey(keyHandle);
+	if (keyRet == IPC_SUCCESS)
+		ret = GeneratePrivateKey(keyHandle);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+
+s32 IOSC_ImportCertificate(const Certificate* certificate, u32 signerHandle, u32 publicKeyHandle)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	do
+	{
+		keyRet = IOSC_CheckCurrentProcessOwnsKey(signerHandle);
+		if (keyRet != IPC_SUCCESS)
+			break;
+
+		keyRet = IOSC_CheckCurrentProcessOwnsKey(publicKeyHandle);
+		if (keyRet != IPC_SUCCESS)
+			break;
+
+		ret = ImportCertificate(certificate, signerHandle, publicKeyHandle);
+	}
+	while (0);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+s32 IOSC_GetDeviceCertificate(ECCCert* certificate)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	ret = IOSC_CheckCurrentProcessCanReadWrite(certificate, sizeof(ECCCert));
+	if (ret == IPC_SUCCESS)
+		ret = CreateDeviceCertificate(certificate);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+s32 IOSC_GenerateCertificate(u32 privateKeyHandle, const char* name, ECCCert* certificate)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	do
+	{
+		keyRet = IOSC_CheckCurrentProcessOwnsKey(privateKeyHandle);
+		if (keyRet != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_CheckCurrentProcessCanRead(name, sizeof(certificate->Header.Name));
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_CheckCurrentProcessCanReadWrite(certificate, sizeof(ECCCert));
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = CreateCertificate(privateKeyHandle, name, certificate);
+	}
+	while (0);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+
+// Shares a key with other processes. Only possible while the caller is the only owner, and the caller always stays one.
+// The key can not be given to the kernel, ES or FS
+s32 IOSC_SetOwnership(u32 keyHandle, u32 owners)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	do
+	{
+		const u32 caller = 1u << (CurrentThread->ProcessId & 0xff);
+		const u32 systemProcesses = 1u << KernelId | 1u << ESId | 1u << FSId;
+		u32 currentOwners = 0;
+
+		ret = Keyring_GetKeyOwnerProcess(keyHandle, &currentOwners);
+		if (ret != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_EACCES;
+		if ((currentOwners | caller) != caller)
+			break;
+
+		ret = Keyring_SetKeyOwnerProcess(keyHandle, (owners & ~systemProcesses) | caller);
+	}
+	while (0);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
+}
+s32 IOSC_GetOwnership(u32 keyHandle, u32* owners)
+{
+	s32 ret = IPC_SUCCESS, keyRet = IPC_SUCCESS;
+	IOSC_BEGIN_SAFETY_WRAPPER(ret, keyRet)
+
+	do
+	{
+		keyRet = IOSC_CheckCurrentProcessOwnsKey(keyHandle);
+		if (keyRet != IPC_SUCCESS)
+			break;
+
+		ret = IOSC_CheckCurrentProcessCanReadWrite(owners, sizeof(u32));
+		if (ret != IPC_SUCCESS)
+			break;
+
+		// the root key has no owner, this gives IOSC_EINVAL for it
+		ret = Keyring_GetKeyOwnerProcess(keyHandle, owners);
+	}
+	while (0);
+
+	IOSC_END_SAFETY_WRAPPER(ret, keyRet)
+	return ret;
 }
 
 #endif

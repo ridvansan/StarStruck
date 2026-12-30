@@ -1,5 +1,5 @@
 #	StarStruck - a Free Software reimplementation for the Nintendo/BroadOn IOS.
-#	reference - a second, slow and simple implementation of the public key cryptography of iosc
+#	reference - a second, slow and simple implementation of the cryptography of iosc
 #
 #	Copyright (C) 2026	DacoTaco
 #
@@ -134,6 +134,74 @@ def rsa_sign_block(block, modulus, private_exponent):
     return pow(int.from_bytes(block, 'big'), private_exponent, modulus).to_bytes(len(block), 'big')
 
 
+def aes_tables():
+    box = [0] * 256
+    for value in range(256):
+        inverse = next((i for i in range(256) if aes_multiply(value, i) == 1), 0)
+        box[value] = 0x63
+        for shift in range(5):
+            box[value] ^= (inverse << shift | inverse >> 8 - shift) & 0xFF
+    return box
+
+
+def aes_multiply(a, b):
+    result = 0
+    for bit in range(8):
+        if b >> bit & 1:
+            result ^= a << bit
+    for bit in range(14, 7, -1):
+        if result >> bit & 1:
+            result ^= 0x11B << bit - 8
+    return result
+
+
+AES_BOX = aes_tables()
+
+
+def aes_encrypt_block(key, block):
+    words = [key[i:i + 4] for i in range(0, 16, 4)]
+    constant = 1
+    for index in range(4, 44):
+        word = words[-1]
+        if index % 4 == 0:
+            word = bytes(AES_BOX[b] for b in word[1:] + word[:1])
+            word = bytes([word[0] ^ constant]) + word[1:]
+            constant = aes_multiply(constant, 2)
+        words.append(bytes(a ^ b for a, b in zip(word, words[-4])))
+    keys = [b''.join(words[i:i + 4]) for i in range(0, 44, 4)]
+    state = bytes(a ^ b for a, b in zip(block, keys[0]))
+    for index, key in enumerate(keys[1:]):
+        state = [AES_BOX[state[(i + 4 * (i % 4)) % 16]] for i in range(16)]
+        if index != 9:
+            state = [aes_multiply(state[i], 2) ^ aes_multiply(state[i & ~3 | i + 1 & 3], 3)
+                     ^ state[i & ~3 | i + 2 & 3] ^ state[i & ~3 | i + 3 & 3] for i in range(16)]
+        state = bytes(a ^ b for a, b in zip(state, key))
+    return state
+
+
+def aes_cbc_encrypt(key, iv, data):
+    result = b''
+    for offset in range(0, len(data), 16):
+        iv = aes_encrypt_block(key, bytes(a ^ b for a, b in zip(iv, data[offset:offset + 16])))
+        result += iv
+    return result
+
+
+# The random numbers of iosc: a counter that is encrypted with a key that is different on every boot
+class RandomGenerator:
+    IV = b'\1' + bytes(15)
+
+    def __init__(self, console_seed, boot_count):
+        self.key = aes_cbc_encrypt(console_seed, self.IV, boot_count.to_bytes(16, 'big'))
+        self.counter = 0
+
+    def randbytes(self, size):
+        blocks = (size + 15) // 16
+        data = b''.join((self.counter + i + 1).to_bytes(16, 'big') for i in range(blocks))
+        self.counter += blocks
+        return aes_cbc_encrypt(self.key, self.IV, data)[:size]
+
+
 def self_test():
     assert is_on_curve(G) and point_multiply(N, G) == INFINITY
     digest = hashlib.sha1(b'StarStruck').digest()
@@ -141,6 +209,9 @@ def self_test():
     public_key = point_multiply(0x1234567, G)
     assert is_on_curve(public_key) and ecdsa_verify(digest, public_key, r, s)
     assert not ecdsa_verify(digest, public_key, r, s ^ 1)
+    # the example of FIPS 197
+    key = bytes(range(16))
+    assert aes_encrypt_block(key, bytes(i * 0x11 for i in range(16))).hex() == '69c4e0d86a7b0430d8cdb78070b4c55a'
 
 
 self_test()

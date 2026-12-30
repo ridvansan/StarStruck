@@ -12,20 +12,24 @@ PYTHON ?= python3
 
 ROOT   := ..
 BUILD  := build
-CRYPTO := $(ROOT)/kernel/source/crypto
+KERNEL := $(ROOT)/kernel/source
+CRYPTO := $(KERNEL)/crypto
 CURVE  := $(CRYPTO)/ellipticCurve
 
-TESTS := bigint ecdsa rsa
+TESTS := bigint ecdsa rsa iosc
 
-RUNTIME := runtime/start.s runtime/test.c $(ROOT)/core/source/string.c $(ROOT)/core/source/vsprintf.c
+RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
 
 bigint_SOURCES := crypto/bigint_test.c $(CRYPTO)/bigint.c
 ecdsa_SOURCES  := crypto/ecdsa_test.c $(ECC)
 rsa_SOURCES    := crypto/rsa_test.c $(CRYPTO)/bigint.c $(CRYPTO)/iosc_rsa.c $(CURVE)/bigint_convert.c
+iosc_SOURCES   := crypto/iosc_test.c crypto/mock_console.c runtime/mock_kernel.c runtime/software_engines.c \
+                  $(ECC) $(CRYPTO)/iosc.c $(CRYPTO)/keyring.c \
+                  $(addprefix $(CRYPTO)/iosc_,aes.c certificate.c ecdh.c hash.c prng.c publickey.c rsa.c helpers_asm.s)
 
-TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(ROOT)/kernel/source -iquote . -I $(BUILD) -Werror
-HEADERS     := $(wildcard runtime/*.h) $(shell find $(ROOT)/kernel/source $(ROOT)/core/include -name '*.h')
+TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
+HEADERS     := $(wildcard runtime/*.h) $(shell find $(KERNEL) $(ROOT)/core/include -name '*.h')
 
 .PHONY: all clean $(TESTS)
 
@@ -46,10 +50,12 @@ $(BUILD)/%_vectors.h: crypto/generate_vectors.py crypto/reference.py | $(BUILD)
 $(BUILD)/bigint.elf: $(BUILD)/bigint_vectors.h
 $(BUILD)/ecdsa.elf: $(BUILD)/ecdsa_vectors.h
 $(BUILD)/rsa.elf: $(BUILD)/rsa_vectors.h
+$(BUILD)/iosc.elf: $(BUILD)/iosc_vectors.h
 
 .SECONDEXPANSION:
 $(BUILD)/%.elf: $$($$*_SOURCES) $(RUNTIME) runtime/test.ld $(HEADERS) | $(BUILD)
-	$(CC) $(TEST_CFLAGS) -nostdlib -Wl,--gc-sections,--no-warn-rwx-segments -T runtime/test.ld $($*_SOURCES) $(RUNTIME) -lgcc -o $@
+	$(CC) $(TEST_CFLAGS) -nostdlib -Wl,--gc-sections,--no-warn-rwx-segments -T runtime/test.ld \
+		$(filter %.c,$($*_SOURCES) $(RUNTIME)) -x assembler-with-cpp $(filter %.s,$($*_SOURCES) $(RUNTIME)) -x none -lgcc -o $@
 
 clean:
 	rm -rf $(BUILD)

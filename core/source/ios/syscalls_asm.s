@@ -110,8 +110,17 @@ _SYSCALL OSIOSCEncryptAsync,		0x0068
 _SYSCALL OSIOSCEncrypt,				0x0069
 _SYSCALL OSIOSCDecryptAsync,		0x006A
 _SYSCALL OSIOSCDecrypt,				0x006B
+_SYSCALL OSIOSCVerifyPublicKeySign,	0x006C
 _SYSCALL OSIOSCGenerateBlockMAC,	0x006D
 _SYSCALL OSIOSCGenerateBlockMACAsync, 0x006E
+_SYSCALL OSIOSCImportCertificate,	0x006F
+_SYSCALL OSIOSCGetDeviceCertificate,	0x0070
+_SYSCALL OSIOSCSetOwnership,		0x0071
+_SYSCALL OSIOSCGetOwnership,		0x0072
+_SYSCALL OSIOSCGenerateKey,			0x0074
+_SYSCALL OSIOSCGeneratePublicKeySign,	0x0075
+_SYSCALL OSIOSCGenerateCertificate,	0x0076
+
 
 /* this is a special svc syscall. its the only syscall left in IOS. only used for printk too */
 .thumb

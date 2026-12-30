@@ -22,6 +22,9 @@
 #include <string.h>
 
 #define MEMORY_SIZE      0x01000000u
+// the registers of the hardware are just memory here, a test can look at what was written
+#define REGISTERS_START  0x0D000000u
+#define REGISTERS_SIZE   0x00900000u
 #define MAX_INSTRUCTIONS 20000000000ull
 
 enum
@@ -41,6 +44,7 @@ enum
 };
 
 static uint8_t memory[MEMORY_SIZE];
+static uint8_t registers[REGISTERS_SIZE];
 static uint32_t regs[16];
 static bool flagN, flagZ, flagC, flagV, thumb;
 static uint32_t instructionAddress;
@@ -61,11 +65,13 @@ static void Fail(const char* format, ...)
 
 static uint8_t* Access(uint32_t address, uint32_t size)
 {
-	// the first page is left out to catch NULL pointers
-	if (address < 0x1000 || address > MEMORY_SIZE - size)
-		Fail("access to 0x%08x", address);
 	if ((address & (size - 1)) != 0)
 		Fail("unaligned %u byte access to 0x%08x", size, address);
+	if (address >= REGISTERS_START && address < REGISTERS_START + REGISTERS_SIZE)
+		return &registers[address - REGISTERS_START];
+	// the first page is left out to catch NULL pointers
+	if (address < 0x1000 || address >= MEMORY_SIZE)
+		Fail("access to 0x%08x", address);
 	return &memory[address];
 }
 
