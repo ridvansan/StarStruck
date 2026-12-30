@@ -30,7 +30,7 @@ static s32 _deviceQueueId;
 static u32 _deviceQueueBuffers[MAX_USB_DEVICES];
 static void* _statusChangeMessage = (void*)0xcafef00d;
 
-static u32 _workerThreadStack[0x100]; /* That is, 0x400 bytes */
+static u32 _workerThreadStack[0x100] ALIGNED(8); /* That is, 0x400 bytes */
 
 //i dont know why they didn't just use strtol but ok, here we are
 static int HexToInteger(const char* hexstring)
@@ -560,7 +560,8 @@ int main(void)
 	_ehciRegisters->ChickenBits |= EHCI_CHICKENBITS_INIT;
 
 	s32 priority = OSGetThreadPriority(0);
-	rc = OSCreateThread((ThreadFunc)WorkerThread, module, _workerThreadStack, sizeof(_workerThreadStack), priority, 1);
+	rc = OSCreateThread((ThreadFunc)WorkerThread, module, &_workerThreadStack[ARRAY_LENGTH(_workerThreadStack)],
+	                    sizeof(_workerThreadStack), priority, 1);
 	if (rc < 0)
 		goto error_destroy_timer_queue;
 
