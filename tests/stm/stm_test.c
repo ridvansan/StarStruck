@@ -57,6 +57,10 @@ s32 OSCreateTimer(u32 delayUs UNUSED, u32 periodUs UNUSED, const s32 queueid UNU
 
 s32 OSRestartTimer(s32 timerId UNUSED, u32 timeUs UNUSED, u32 repeatTimeUs)
 {
+	// The kernel ignores this while the timer is running
+	if (TimerRunning)
+		return IPC_SUCCESS;
+
 	TimerRunning = true;
 	TimerPeriodUs = repeatTimeUs;
 	return IPC_SUCCESS;
@@ -300,7 +304,113 @@ static void TestLedModeAndFlash(void)
 	CHECK((ReadReg(0x0C0) & STM_GP_SLOTLED) == 0);
 }
 
-static void TestViDimmingVersionAndPowerTransitions(void)
+// Changing between the two timed modes has to change the period of the timer as well
+static void TestLedTimerPeriodFollowsMode(void)
+{
+	ResetEnv();
+
+	u32 mode = STM_LED_DIM;
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_LEDMODE, &mode, 4, NULL, 0), IPC_SUCCESS);
+	CHECK_EQUAL(TimerPeriodUs, STM_LED_PWM_TICK_US);
+
+	u32 flash = 1;
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_LEDFLASH, &flash, 4, NULL, 0), IPC_SUCCESS);
+	CHECK_EQUAL(TimerPeriodUs, STM_LED_FLASH_PERIOD_US);
+
+	flash = 0;
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_LEDFLASH, &flash, 4, NULL, 0), IPC_SUCCESS);
+	CHECK(TimerRunning);
+	CHECK_EQUAL(TimerPeriodUs, STM_LED_PWM_TICK_US);
+}
+
+static void TestViDimming(void)
+{
+	ResetEnv();
+	WriteReg(0x01C, 0x11223344U);
+	WriteReg(0x020, 0x55667788U);
+	WriteReg(0x024, 0x12345678U);
+	WriteReg(0x028, 0x99AABBCCU);
+
+	// Changes 8 bits of HW_VIDIM and all bits of the last register, keeps the one in between
+	u32 buffer[8] ALIGNED(32) = { 0xFFFFFFBFU, 0, 0x01020304U, 0, 0xFFFFFF00U, 0xFFFFFFFFU, 0, 0 };
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_VIDIMMING, buffer, 0x20, buffer, 0x20), IPC_SUCCESS);
+	CHECK_EQUAL(ReadReg(0x01C), 0x112233BFU);
+	CHECK_EQUAL(ReadReg(0x020), 0x55667788U);
+	CHECK_EQUAL(ReadReg(0x028), 0x01020304U);
+	CHECK_EQUAL(ReadReg(0x024), 0x12345678U); // HW_VISOLID is something else
+	CHECK_EQUAL(buffer[0], 0x11223344U);
+	CHECK_EQUAL(buffer[1], 0x55667788U);
+	CHECK_EQUAL(buffer[2], 0x99AABBCCU);
+	CHECK_EQUAL(buffer[3], 5);
+	CHECK_EQUAL(FlushCount, 1);
+
+	// The buffers have to be big enough
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_VIDIMMING, buffer, 0x18, buffer, 0x20), STM_EINVAL);
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_VIDIMMING, buffer, 0x20, buffer, 0x1C), STM_EINVAL);
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_VIDIMMING, NULL, 0x20, buffer, 0x20), STM_EINVAL);
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_VIDIMMING, buffer, 0x20, NULL, 0x20), STM_EINVAL);
+}
+
+static s32 IsIdle(void)
+{
+	u32 idle = 99;
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_GET_IDLEMODE, NULL, 0, &idle, 4), IPC_SUCCESS);
+	return (s32)idle;
+}
+
+static void TestIdleModeAndWakeup(void)
+{
+	ResetEnv();
+	WriteReg(0x194, 0xFFFFFFFFU);
+	CHECK_EQUAL(IsIdle(), 0);
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_GET_IDLEMODE, NULL, 0, NULL, 0), STM_EINVAL);
+
+	// The configuration of the system menu turns off everything
+	u32 config = 0xFCE082C0U;
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_IDLEMODE, &config, 4, NULL, 0), IPC_SUCCESS);
+	CHECK_EQUAL(ReadReg(0x194), 0x038F3FCFU); // Both resets of Broadway are active, the one of the system is not
+	CHECK_EQUAL(ReadReg(0x024), 0x80802001U);
+	CHECK_EQUAL(ReadReg(0x0E0) & (STM_GP_FAN | STM_GP_DCDC | STM_GP_SHUTDOWN), 0);
+	CHECK_EQUAL(ReadReg(0x0C0) & (STM_GP_SENSORBAR | STM_GP_SLOTLED), 0);
+	CHECK_EQUAL(ReadReg(0x188), 0); // HW_SPARE0 does not belong to STM
+	CHECK_EQUAL(IsIdle(), 1);
+
+	// The power button starts the console again, without telling Broadway
+	u32 eventOut = 0;
+	IpcMessage hookMsg;
+	memset(&hookMsg, 0, sizeof(hookMsg));
+	hookMsg.Request.Command = IOS_IOCTL;
+	hookMsg.Request.FileDescriptor = STM_FD_EVENTHOOK;
+	hookMsg.Request.Message.Ioctl.Ioctl = IOCTL_STM_EVENTHOOK;
+	hookMsg.Request.Message.Ioctl.IoBuffer = &eventOut;
+	hookMsg.Request.Message.Ioctl.IoLength = sizeof(eventOut);
+	StmProcessMessage(&State, &hookMsg);
+	u32 repliesBefore = ReplyCount;
+	StmProcessMessage(&State, STM_MSG_IRQ_POWER);
+	CHECK_EQUAL(ReplyCount, repliesBefore);
+	CHECK_EQUAL(eventOut, 0);
+	CHECK_EQUAL(ReadReg(0x0E0) & (STM_GP_FAN | STM_GP_DCDC), STM_GP_FAN | STM_GP_DCDC);
+	CHECK_EQUAL(ReadReg(0x194) & STM_RSTBINB, 0);
+
+	// Only the requested parts are turned off
+	ResetEnv();
+	config = 0;
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_IDLEMODE, &config, 4, NULL, 0), IPC_SUCCESS);
+	CHECK_EQUAL(ReadReg(0x194), 0x038F3FCFU);
+	CHECK_EQUAL(ReadReg(0x024), 0);
+	CHECK_EQUAL(ReadReg(0x0E0), STM_GP_FAN | STM_GP_DCDC);
+	config = STM_IDLE_FAN_OFF;
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_IDLEMODE, &config, 4, NULL, 0), IPC_SUCCESS);
+	CHECK_EQUAL(ReadReg(0x0E0), STM_GP_DCDC);
+
+	// The command does the same as the button
+	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_WAKEUP, NULL, 0, NULL, 0), IPC_SUCCESS);
+	CHECK_EQUAL(ReadReg(0x0E0), STM_GP_FAN | STM_GP_DCDC);
+	CHECK_EQUAL(ReadReg(0x194), 0x038F3FCEU);
+	CHECK_EQUAL(IsIdle(), 0);
+}
+
+static void TestVersionAndPowerTransitions(void)
 {
 	ResetEnv();
 
@@ -308,28 +418,6 @@ static void TestViDimmingVersionAndPowerTransitions(void)
 	u32 ver = 0;
 	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_READVER, NULL, 0, &ver, 4), IPC_SUCCESS);
 	CHECK_EQUAL(ver, STM_VERSION);
-
-	// VI dimming toggles HW_VISOLID and returns previous state
-	u32 dimIn = 1, dimOut = 99;
-	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_VIDIMMING, &dimIn, 4, &dimOut, 4), IPC_SUCCESS);
-	CHECK_EQUAL(dimOut, 0);
-	CHECK_EQUAL(ReadReg(0x024), 1);
-
-	dimIn = 0;
-	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_VIDIMMING, &dimIn, 4, &dimOut, 4), IPC_SUCCESS);
-	CHECK_EQUAL(dimOut, 1);
-	CHECK_EQUAL(ReadReg(0x024), 0);
-
-	// Idle mode writes config to HW_SPARE0 and turns off fan/sensorbar
-	u32 idleCfg = 0xFCA08280U;
-	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_IDLEMODE, &idleCfg, 4, NULL, 0), IPC_SUCCESS);
-	CHECK_EQUAL(ReadReg(0x188), idleCfg);
-	CHECK((ReadReg(0x0E0) & STM_GP_FAN) == 0);
-	CHECK((ReadReg(0x0C0) & STM_GP_SENSORBAR) == 0);
-
-	// Wakeup restores fan
-	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_WAKEUP, NULL, 0, NULL, 0), IPC_SUCCESS);
-	CHECK((ReadReg(0x0E0) & STM_GP_FAN) != 0);
 
 	// Shutdown asserts GP_SHUTDOWN and disables fan/LED/sensorbar
 	CHECK_EQUAL(SendIoctlSync(STM_FD_IMMEDIATE, IOCTL_STM_SHUTDOWN, NULL, 0, NULL, 0), IPC_SUCCESS);
@@ -350,6 +438,9 @@ int main(void)
 	TestInitAndOpenClose();
 	TestEventHookAndButtons();
 	TestLedModeAndFlash();
-	TestViDimmingVersionAndPowerTransitions();
+	TestLedTimerPeriodFollowsMode();
+	TestViDimming();
+	TestIdleModeAndWakeup();
+	TestVersionAndPowerTransitions();
 	return TestFinish("stm");
 }

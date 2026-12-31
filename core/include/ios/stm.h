@@ -32,7 +32,8 @@
 #define IOCTL_STM_HOTRESET_FOR_PD 0x2002U
 #define IOCTL_STM_SHUTDOWN        0x2003U
 #define IOCTL_STM_IDLEMODE        0x2004U
-#define IOCTL_STM_WAKEUP          0x3001U
+#define IOCTL_STM_WAKEUP          0x2005U
+#define IOCTL_STM_GET_IDLEMODE    0x3001U
 #define IOCTL_STM_RELEASE_EH      0x3002U
 #define IOCTL_STM_READ_DDR_REG    0x4001U
 #define IOCTL_STM_VIDIMMING       0x5001U
@@ -40,6 +41,36 @@
 #define IOCTL_STM_LEDMODE         0x6002U
 #define IOCTL_STM_READVER         0x7001U
 #define IOCTL_STM_WRITEDMCU       0x8001U
+
+// Bits of the configuration that comes with IOCTL_STM_IDLEMODE. The other ones stop clocks and the power of
+// parts of Hollywood, STM ignores them
+#define STM_IDLE_FAN_OFF          0x40000000U
+#define STM_IDLE_BROADWAY_OFF     0x20000000U
+#define STM_IDLE_SOLID_VIDEO      0x04000000U
+
+// The registers that IOCTL_STM_VIDIMMING changes: HW_VIDIM and two unknown ones, at 0x20 and 0x28
+#define STM_DIMMING_REGISTERS     3
+
+// The bits that are set in the mask keep their value, the other ones come from Values
+typedef struct
+{
+	u32 Values[STM_DIMMING_REGISTERS];
+	u32 Unused;
+	u32 KeepMasks[STM_DIMMING_REGISTERS];
+} StmDimmingRequest;
+CHECK_SIZE(StmDimmingRequest, 0x1C);
+CHECK_OFFSET(StmDimmingRequest, 0x00, Values);
+CHECK_OFFSET(StmDimmingRequest, 0x10, KeepMasks);
+
+typedef struct
+{
+	u32 PreviousValues[STM_DIMMING_REGISTERS];
+	u32 ChangedRegisters; // Bit n is set when the mask of register n did not keep everything
+	u32 Unused[4];
+} StmDimmingReply;
+CHECK_SIZE(StmDimmingReply, 0x20);
+CHECK_OFFSET(StmDimmingReply, 0x00, PreviousValues);
+CHECK_OFFSET(StmDimmingReply, 0x0C, ChangedRegisters);
 
 // Slot illumination modes for IOCTL_STM_LEDMODE
 typedef enum

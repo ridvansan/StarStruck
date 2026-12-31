@@ -10,6 +10,7 @@
 
 #include <ios/processor.h>
 #include <ios/syscalls.h>
+#include <string.h>
 
 #include "stm.h"
 
@@ -18,18 +19,13 @@ static void StmUpdateLedTimer(StmState* state)
 	if (state->LedTimerId < 0)
 		return;
 
+	// A running timer ignores a restart and would keep its old period
+	OSStopTimer(state->LedTimerId);
+
 	if (state->LedFlashPattern != 0)
-	{
 		OSRestartTimer(state->LedTimerId, STM_LED_FLASH_PERIOD_US, STM_LED_FLASH_PERIOD_US);
-	}
 	else if (state->LedMode == STM_LED_DIM)
-	{
 		OSRestartTimer(state->LedTimerId, STM_LED_PWM_TICK_US, STM_LED_PWM_TICK_US);
-	}
-	else
-	{
-		OSStopTimer(state->LedTimerId);
-	}
 }
 
 void StmHardwareInit(StmState* state)
@@ -45,8 +41,6 @@ void StmHardwareInit(StmState* state)
 	state->LedMode = STM_LED_OFF;
 	state->LedFlashPattern = 0;
 	state->LedTickCount = 0;
-	state->ViDimming = 0;
-	state->IdleConfig = 0;
 	state->IsIdle = false;
 }
 
@@ -114,17 +108,22 @@ void StmHandleLedTimerTick(StmState* state)
 	}
 }
 
-u32 StmSetViDimming(StmState* state, u32 enable)
+void StmSetViDimming(const StmDimmingRequest* request, StmDimmingReply* reply)
 {
-	u32 previous = state->ViDimming;
-	state->ViDimming = enable ? 1U : 0U;
+	const u32 registers[STM_DIMMING_REGISTERS] = { STM_HW_VIDIM, STM_HW_UNKNOWN20, STM_HW_UNKNOWN28 };
 
-	if (state->ViDimming != 0)
-		write32(STM_HW_VISOLID, 0x00000001U);
-	else
-		write32(STM_HW_VISOLID, 0x00000000U);
+	memset(reply, 0, sizeof(*reply));
+	for (u32 i = 0; i < STM_DIMMING_REGISTERS; i++)
+	{
+		const u32 keepMask = request->KeepMasks[i];
 
-	return previous;
+		reply->PreviousValues[i] = read32(registers[i]);
+		if (keepMask == 0xFFFFFFFFU)
+			continue;
+
+		write32(registers[i], (reply->PreviousValues[i] & keepMask) | (request->Values[i] & ~keepMask));
+		reply->ChangedRegisters |= 1U << i;
+	}
 }
 
 void StmTriggerHotReset(void)
@@ -145,21 +144,31 @@ void StmTriggerShutdown(StmState* state)
 	set32(STM_HW_GPIO1OUT, STM_GP_SHUTDOWN);
 }
 
+// Leaves only IOS running. The bits of the configuration that stop clocks are ignored: nothing goes wrong without
+// them, the console only needs more power
 void StmTriggerIdleMode(StmState* state, u32 config)
 {
-	state->IdleConfig = config;
 	state->IsIdle = true;
 	state->LedFlashPattern = 0;
+	state->LedMode = STM_LED_OFF;
 	StmUpdateLedTimer(state);
 
-	// Disable sensor bar and fan while entering WC24 standby/idle state
+	// Broadway has to be in reset before its power and the fan are turned off
+	write32(STM_HW_RESETS, STM_IDLE_RESETS);
+	if (config & STM_IDLE_SOLID_VIDEO)
+		write32(STM_HW_VISOLID, STM_IDLE_VISOLID);
+
 	clear32(STM_HW_GPIO1BOUT, STM_GP_SLOTLED | STM_GP_SENSORBAR);
-	clear32(STM_HW_GPIO1OUT, STM_GP_FAN);
-	write32(STM_HW_SPARE0, config);
+	if (config & STM_IDLE_BROADWAY_OFF)
+		clear32(STM_HW_GPIO1OUT, STM_GP_DCDC);
+	if (config & STM_IDLE_FAN_OFF)
+		clear32(STM_HW_GPIO1OUT, STM_GP_FAN);
 }
 
+// What ran before the idle mode is gone, so the console has to start again
 void StmTriggerWakeup(StmState* state)
 {
 	state->IsIdle = false;
-	set32(STM_HW_GPIO1OUT, STM_GP_FAN);
+	set32(STM_HW_GPIO1OUT, STM_GP_FAN | STM_GP_DCDC);
+	StmTriggerHotReset();
 }

@@ -23,7 +23,10 @@ extern u32 StmMockHwRegs[];
 #endif
 
 // Hollywood register offsets relative to STM_HW_BASE
+#define STM_HW_VIDIM           (STM_HW_BASE + 0x01CU)
+#define STM_HW_UNKNOWN20       (STM_HW_BASE + 0x020U)
 #define STM_HW_VISOLID         (STM_HW_BASE + 0x024U)
+#define STM_HW_UNKNOWN28       (STM_HW_BASE + 0x028U)
 #define STM_HW_GPIO1BOUT       (STM_HW_BASE + 0x0C0U)
 #define STM_HW_GPIO1BDIR       (STM_HW_BASE + 0x0C4U)
 #define STM_HW_GPIO1BIN        (STM_HW_BASE + 0x0C8U)
@@ -35,7 +38,6 @@ extern u32 StmMockHwRegs[];
 #define STM_HW_GPIO1INTFLAG    (STM_HW_BASE + 0x0F0U)
 #define STM_HW_GPIO1INTENABLE  (STM_HW_BASE + 0x0F4U)
 #define STM_HW_GPIO1OWNER      (STM_HW_BASE + 0x0FCU)
-#define STM_HW_SPARE0          (STM_HW_BASE + 0x188U)
 #define STM_HW_CLOCKS          (STM_HW_BASE + 0x190U)
 #define STM_HW_RESETS          (STM_HW_BASE + 0x194U)
 
@@ -49,6 +51,12 @@ extern u32 StmMockHwRegs[];
 
 // HW_RESETS system reset bit (active low)
 #define STM_RSTBINB            0x00000001U
+
+// The value of HW_RESETS in idle mode: Broadway is held in reset, the parts IOS needs keep running
+#define STM_IDLE_RESETS        0x038F3FCFU
+
+// The value of HW_VISOLID in idle mode, a dark grey picture
+#define STM_IDLE_VISOLID       0x80802001U
 
 // Reported STM version for IOCTL_STM_READVER
 #define STM_VERSION            0x00010000U
@@ -75,8 +83,6 @@ typedef struct
 	u32 LedMode;
 	u32 LedFlashPattern;
 	u32 LedTickCount;
-	u32 ViDimming;
-	u32 IdleConfig;
 	bool IsIdle;
 } StmState;
 
@@ -86,7 +92,7 @@ bool StmGetSlotLed(void);
 void StmApplyLedMode(StmState* state, u32 mode);
 void StmApplyLedFlash(StmState* state, u32 pattern);
 void StmHandleLedTimerTick(StmState* state);
-u32 StmSetViDimming(StmState* state, u32 enable);
+void StmSetViDimming(const StmDimmingRequest* request, StmDimmingReply* reply);
 void StmTriggerHotReset(void);
 void StmTriggerShutdown(StmState* state);
 void StmTriggerIdleMode(StmState* state, u32 config);

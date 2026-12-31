@@ -114,6 +114,14 @@ static s32 HandleImmediateIoctl(StmState* state, IpcMessage* message)
 			StmTriggerWakeup(state);
 			return IPC_SUCCESS;
 
+		case IOCTL_STM_GET_IDLEMODE:
+			if (ioctl->IoBuffer == NULL || ioctl->IoLength < sizeof(u32))
+				return STM_EINVAL;
+
+			*(u32*)ioctl->IoBuffer = state->IsIdle ? 1 : 0;
+			OSDCFlushRange(ioctl->IoBuffer, sizeof(u32));
+			return IPC_SUCCESS;
+
 		case IOCTL_STM_RELEASE_EH:
 			if (state->EventHookMessage == NULL)
 				return STM_ENOHANDLER;
@@ -130,16 +138,14 @@ static s32 HandleImmediateIoctl(StmState* state, IpcMessage* message)
 
 		case IOCTL_STM_VIDIMMING:
 		{
-			if (ioctl->InputBuffer == NULL || ioctl->InputLength < sizeof(u32))
+			if (ioctl->InputBuffer == NULL || ioctl->InputLength < sizeof(StmDimmingRequest) ||
+			    ioctl->IoBuffer == NULL || ioctl->IoLength < sizeof(StmDimmingReply))
 				return STM_EINVAL;
 
-			u32 enable = *(const u32*)ioctl->InputBuffer;
-			u32 previous = StmSetViDimming(state, enable);
-			if (ioctl->IoBuffer != NULL && ioctl->IoLength >= sizeof(u32))
-			{
-				*(u32*)ioctl->IoBuffer = previous;
-				OSDCFlushRange(ioctl->IoBuffer, sizeof(u32));
-			}
+			// The caller can use the same buffer for both
+			const StmDimmingRequest request = *(const StmDimmingRequest*)ioctl->InputBuffer;
+			StmSetViDimming(&request, (StmDimmingReply*)ioctl->IoBuffer);
+			OSDCFlushRange(ioctl->IoBuffer, sizeof(StmDimmingReply));
 			return IPC_SUCCESS;
 		}
 
@@ -235,7 +241,11 @@ void StmProcessMessage(StmState* state, void* rawMessage)
 {
 	if (rawMessage == STM_MSG_IRQ_POWER)
 	{
-		DeliverHardwareEvent(state, STM_EVENT_POWER);
+		// Broadway can't handle the event in idle mode
+		if (state->IsIdle)
+			StmTriggerWakeup(state);
+		else
+			DeliverHardwareEvent(state, STM_EVENT_POWER);
 		OSClearAndEnableEvent(IRQ_GPIO1);
 		return;
 	}
