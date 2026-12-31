@@ -28,12 +28,12 @@
 // the memory of the kernel for the usb modules
 #define USB_MEMORY_START 0x13870000u
 #define USB_MEMORY_SIZE  0x00030000u
-// The usb controller of /dev/usb/oh1 is different: most of its registers set or clear bits. A test that plays the controller uses
-// the second address, there they are just memory. A port that has to resume is marked behind the registers
-#define OHCI_REGISTERS   0x0D060000u
+// The usb controllers (/dev/usb/oh0 at 0x0D050000 and /dev/usb/oh1 at 0x0D060000): most of their registers set or clear bits.
+// A test that plays the controller uses the +0x8000 shadow address, where they are plain memory.
+#define OHCI0_REGISTERS  0x0D050000u
+#define OHCI1_REGISTERS  0x0D060000u
 #define OHCI_SIZE        0x00000200u
-#define OHCI_CONTROLLER  0x0D068000u
-#define OHCI_RESUME      (OHCI_CONTROLLER + OHCI_SIZE)
+#define OHCI_SHADOW_OFF  0x00008000u
 // The sha engine works as soon as its command is written
 #define SHA_REGISTERS    0x0D030000u
 #define SHA_EXECUTE      0x80000000u
@@ -79,15 +79,24 @@ static void Fail(const char* format, ...)
 	exit(3);
 }
 
+static uint32_t OhciBaseForAddress(uint32_t address)
+{
+	if (address >= OHCI0_REGISTERS && address < OHCI0_REGISTERS + OHCI_SIZE)
+		return OHCI0_REGISTERS;
+	if (address >= OHCI1_REGISTERS && address < OHCI1_REGISTERS + OHCI_SIZE)
+		return OHCI1_REGISTERS;
+	return 0;
+}
+
 static uint8_t* Access(uint32_t address, uint32_t size)
 {
 	if ((address & (size - 1)) != 0)
 		Fail("unaligned %u byte access to 0x%08x", size, address);
-	if (address >= OHCI_REGISTERS && address < OHCI_REGISTERS + OHCI_SIZE)
+	if (OhciBaseForAddress(address) != 0)
 	{
 		if (size != 4)
 			Fail("%u byte access to the usb register 0x%08x", size, address);
-		address += OHCI_CONTROLLER - OHCI_REGISTERS;
+		address += OHCI_SHADOW_OFF;
 	}
 	if (address >= REGISTERS_START && address < REGISTERS_START + REGISTERS_SIZE)
 		return &registers[address - REGISTERS_START];
@@ -121,7 +130,7 @@ static void RunShaEngine(uint32_t command);
 
 static void Store32(uint32_t address, uint32_t value)
 {
-	if (address >= OHCI_REGISTERS && address < OHCI_REGISTERS + OHCI_SIZE)
+	if (OhciBaseForAddress(address) != 0)
 		value = ChangeOhciRegister(address, value);
 
 	uint8_t* bytes = Access(address, 4);
@@ -198,7 +207,10 @@ static uint32_t ChangeOhciRegister(uint32_t address, uint32_t value)
 		PortChanges = 0x1F0000,
 	};
 
-	const uint32_t offset = address - OHCI_REGISTERS;
+	const uint32_t base = OhciBaseForAddress(address);
+	const uint32_t controller = base + OHCI_SHADOW_OFF;
+	const uint32_t resume = controller + OHCI_SIZE;
+	const uint32_t offset = address - base;
 	uint32_t content = Load32(address);
 
 	switch (offset)
@@ -211,7 +223,7 @@ static uint32_t ChangeOhciRegister(uint32_t address, uint32_t value)
 		case InterruptDisable:
 			// both show the same mask
 			content = offset == InterruptEnable ? content | value : content & ~value;
-			Store32(OHCI_CONTROLLER + (offset ^ InterruptEnable ^ InterruptDisable), content);
+			Store32(controller + (offset ^ InterruptEnable ^ InterruptDisable), content);
 			return content;
 		default:
 			if (offset < PortStatus)
@@ -222,7 +234,7 @@ static uint32_t ChangeOhciRegister(uint32_t address, uint32_t value)
 	if (value & PortConnected)
 		content &= ~(uint32_t)PortEnabled;
 	if ((value & PortResume) && (content & PortSuspended))
-		Store32(OHCI_RESUME + offset - PortStatus, 1);
+		Store32(resume + offset - PortStatus, 1);
 	if (value & (PortEnabled | PortSuspended | PortReset))
 		content |= content & PortConnected ? value & (PortEnabled | PortSuspended | PortReset) : PortConnectChange;
 	return content | (value & PortPower);

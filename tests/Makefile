@@ -21,7 +21,7 @@ STM    := $(ROOT)/modules/stm/source
 DI     := $(ROOT)/modules/di/source
 SDI    := $(ROOT)/modules/sdi/source
 
-TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh1 stm di sdi
+TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh0 oh1 stm di sdi
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -60,6 +60,13 @@ oh1_SOURCES := $(wildcard oh1/*.c) runtime/switch_stack.s runtime/test_heap.c $(
 oh1_PARTS   := start transfers ports hotplug devices descriptors memory interruptions
 oh1_CFLAGS  := -iquote $(OH1)
 
+# oh0 shares the OHCI driver configured for OHCI0 (0x0D050000, IRQ_OHCI0, /dev/usb/oh0, 0x13870000)
+oh0_SOURCES := $(oh1_SOURCES)
+oh0_PARTS   := start transfers ports hotplug
+oh0_CFLAGS  := -iquote $(OH1) -DOHCI_TEST_OH0 -DOHCI_REG_BASE='((void*)0x0d050000)' -DOHCI_IRQ=IRQ_OHCI0 \
+               -DOHCI_HCCA_BASE='((void*)0x13870000)' -DOHCI_TRANSFER_BASE='((void*)0x13870400)' \
+               -DOHCI_HEAP_BASE='((void*)0x13871400)' -DOHCI_MODULE_NAME='"OH0"'
+
 stm_SOURCES := stm/stm_test.c $(STM)/stm.c $(STM)/hardware.c $(ROOT)/core/source/ios/printk.c
 stm_CFLAGS  := -iquote $(STM) -DSTM_TEST_BUILD
 
@@ -74,19 +81,24 @@ HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm di sdi $(ES) $(OH
 
 # These are split into parts, so that make -j can run them at the same time
 ES_TESTS  := $(addprefix es_,$(es_PARTS))
+OH0_TESTS := $(addprefix oh0_,$(oh0_PARTS))
 OH1_TESTS := $(addprefix oh1_,$(oh1_PARTS))
 
-.PHONY: all clean $(TESTS) $(ES_TESTS) $(OH1_TESTS)
+.PHONY: all clean $(TESTS) $(ES_TESTS) $(OH0_TESTS) $(OH1_TESTS)
 
 all: $(TESTS)
 
-$(filter-out es oh1,$(TESTS)): %: $(BUILD)/%.elf $(BUILD)/armsim
+$(filter-out es oh0 oh1,$(TESTS)): %: $(BUILD)/%.elf $(BUILD)/armsim
 	@$(BUILD)/armsim $<
 
 es: $(ES_TESTS)
+oh0: $(OH0_TESTS)
 oh1: $(OH1_TESTS)
 
 $(ES_TESTS): es_%: $(BUILD)/es.elf $(BUILD)/armsim
+	@$(BUILD)/armsim $< $*
+
+$(OH0_TESTS): oh0_%: $(BUILD)/oh0.elf $(BUILD)/armsim
 	@$(BUILD)/armsim $< $*
 
 $(OH1_TESTS): oh1_%: $(BUILD)/oh1.elf $(BUILD)/armsim

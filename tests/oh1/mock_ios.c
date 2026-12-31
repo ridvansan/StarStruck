@@ -22,10 +22,19 @@
 #include "runtime/test.h"
 #include "runtime/test_heap.h"
 
-#define MAIN_STACK_SIZE    0x800 // the size in the Makefile of OH1
+#define MAIN_STACK_SIZE    0x800 // the size in the Makefile of OH0/OH1
 #define MAIN_PRIORITY      0x58  // same
+#ifdef OHCI_TEST_OH0
+#define HCCA               ((u8*)0x13870000)
+#define INTERRUPT_TABLE    ((u8*)0x13870400) // 63 endpoints
+#define OHCI_TEST_PATH     "/dev/usb/oh0"
+#define OHCI_TEST_IRQ      IRQ_OHCI0
+#else
 #define HCCA               ((u8*)0x13880000)
 #define INTERRUPT_TABLE    ((u8*)0x13880400) // 63 endpoints
+#define OHCI_TEST_PATH     "/dev/usb/oh1"
+#define OHCI_TEST_IRQ      IRQ_OHCI1
+#endif
 #define INTERRUPT_COUNT    63
 #define USB_MEMORY_SIZE    0x5400
 #define HEAP_ID            2
@@ -427,7 +436,7 @@ s32 OSResourceReply(IpcMessage* message, s32 result)
 s32 OSRegisterResourceManager(const char* path, const s32 queueId)
 {
 	EnterKernel();
-	CHECK(strncmp(path, "/dev/usb/oh1", 13) == 0);
+	CHECK(strncmp(path, OHCI_TEST_PATH, 13) == 0);
 	DeviceQueueId = queueId;
 	return IPC_SUCCESS;
 }
@@ -482,7 +491,7 @@ s32 OSReceiveMessage(s32 queueId, void* message, MessageQueueFlags flags)
 s32 OSRegisterEventHandler(u8 device, s32 queueId, void* message)
 {
 	EnterKernel();
-	CHECK_EQUAL(device, IRQ_OHCI1);
+	CHECK_EQUAL(device, OHCI_TEST_IRQ);
 	Event.QueueId = queueId;
 	Event.Message = message;
 	return IPC_SUCCESS;
@@ -491,7 +500,7 @@ s32 OSRegisterEventHandler(u8 device, s32 queueId, void* message)
 s32 OSClearAndEnableEvent(u32 event)
 {
 	EnterKernel();
-	CHECK_EQUAL(event, IRQ_OHCI1);
+	CHECK_EQUAL(event, OHCI_TEST_IRQ);
 	Event.IsEnabled = true;
 	return IPC_SUCCESS;
 }

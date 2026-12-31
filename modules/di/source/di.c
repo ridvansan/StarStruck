@@ -23,19 +23,144 @@ static void* _diQueueBuffer[16] ALIGNED(16);
 static void* _diIrqQueueBuffer[8] ALIGNED(16);
 #endif
 
+// Aligned DMA / crypto working buffers (64-byte aligned for Starlet AES & SHA engines)
+static u8 _diRawCluster[DI_CLUSTER_RAW_SIZE] ALIGNED(64);
+static u8 _diDecData[DISC_CLUSTER_DATA_SIZE] ALIGNED(64);
+static DiscClusterHashes _diDecHashes ALIGNED(64);
+static u8 _diH3Cache[DI_H3_CACHE_SIZE] ALIGNED(64);
+static u8 _diTicketBuf[DI_TICKET_BUF_SIZE] ALIGNED(64);
+static u8 _diTmdBuf[DI_MAX_TMD_SIZE] ALIGNED(64);
+static u8 _diCertBuf[DI_MAX_CERT_SIZE] ALIGNED(64);
+
+static u32 AlignUp32(u32 value)
+{
+	return (value + 0x1FU) & ~0x1FU;
+}
+
+static void CloseCurrentPartition(DiState* state)
+{
+	if (state->TitleKeyHandle != 0)
+	{
+		OSIOSCDeleteObject(state->TitleKeyHandle);
+		state->TitleKeyHandle = 0;
+	}
+	state->PartitionOpen = false;
+	state->PartitionEncrypted = false;
+	state->ClusterCacheValid = false;
+	state->CachedClusterIndex = 0;
+	state->PartitionOffset = 0;
+	state->H3Offset = 0;
+	state->DataOffset = 0;
+	state->DataSize = 0;
+	state->H3CacheBaseByte = 0xFFFFFFFFU;
+	memset(state->H3TableHash, 0, sizeof(state->H3TableHash));
+}
+
 static bool IsUnencryptedRangeAllowed(u64 offset, u32 length)
 {
 	// Standard Wii unencrypted disc regions:
 	// 1. Disc header & partition info table: 0x00000000..0x00050000
-	// 2. Disc region/debug header around 0x00050000 or GC/diagnostic areas when DVD unlocked
+	// 2. Raw sectors when DVD read disable is cleared
 	if (offset + length <= 0x00050000ULL)
 		return true;
 
-	// If DVD video / raw read is not disabled, allow reading raw sectors
 	if (!OSGetDvdReadDisable())
 		return true;
 
 	return false;
+}
+
+static s32 ReadH3Entry(DiState* state, u32 h3Index, FinalShaHash outHash)
+{
+	u32 byteOffset = h3Index * sizeof(FinalShaHash);
+	if (state->H3CacheBaseByte == 0xFFFFFFFFU || byteOffset < state->H3CacheBaseByte ||
+	    byteOffset + sizeof(FinalShaHash) > state->H3CacheBaseByte + DI_H3_CACHE_SIZE)
+	{
+		// Align the H3 cache window down to a 32-byte DMA boundary
+		u32 alignedBase = byteOffset & ~0x1FU;
+		u64 discAddr = state->H3Offset + alignedBase;
+		s32 res = DiExecuteDmaRead(state, DI_CMD_READ, (u32)(discAddr >> 2), DI_H3_CACHE_SIZE, _diH3Cache,
+		                           DI_H3_CACHE_SIZE);
+		if (res != DI_RESULT_OK)
+			return res;
+		state->H3CacheBaseByte = alignedBase;
+	}
+
+	memcpy(outHash, _diH3Cache + (byteOffset - state->H3CacheBaseByte), sizeof(FinalShaHash));
+	return DI_RESULT_OK;
+}
+
+static s32 LoadAndDecryptCluster(DiState* state, u32 clusterIndex)
+{
+	if (state->ClusterCacheValid && state->CachedClusterIndex == clusterIndex)
+		return DI_RESULT_OK;
+
+	u64 clusterByteOffset = (u64)clusterIndex * DI_CLUSTER_RAW_SIZE;
+	if (state->DataSize != 0 && clusterByteOffset + DI_CLUSTER_RAW_SIZE > state->DataSize)
+		return DI_RESULT_INVALID;
+
+	u64 rawDiscOffset = state->DataOffset + clusterByteOffset;
+	s32 res = DiExecuteDmaRead(state, DI_CMD_READ, (u32)(rawDiscOffset >> 2), DI_CLUSTER_RAW_SIZE, _diRawCluster,
+	                           DI_CLUSTER_RAW_SIZE);
+	if (res != DI_RESULT_OK)
+		return res;
+
+	// Bytes 0x3D0..0x3DF of the ENCRYPTED hash block serve as the AES-128-CBC IV for the 0x7C00 data payload
+	u8 dataIv[16] ALIGNED(16);
+	u8 hashIv[16] ALIGNED(16);
+	memcpy(dataIv, _diRawCluster + 0x3D0U, sizeof(dataIv));
+	memset(hashIv, 0, sizeof(hashIv));
+
+	if (OSIOSCDecrypt(state->TitleKeyHandle, hashIv, _diRawCluster, sizeof(DiscClusterHashes), &_diDecHashes) !=
+	    IPC_SUCCESS)
+		return DI_RESULT_SECURITY;
+
+	if (OSIOSCDecrypt(state->TitleKeyHandle, dataIv, _diRawCluster + sizeof(DiscClusterHashes),
+	                  DISC_CLUSTER_DATA_SIZE, _diDecData) != IPC_SUCCESS)
+		return DI_RESULT_SECURITY;
+
+	FinalShaHash h3Hash;
+	u32 h3Index = clusterIndex / (DISC_HASHES_PER_LEVEL * DISC_HASHES_PER_LEVEL);
+	res = ReadH3Entry(state, h3Index, h3Hash);
+	if (res != DI_RESULT_OK)
+		return res;
+
+	u32 h1Index = clusterIndex % DISC_HASHES_PER_LEVEL;
+	u32 h2Index = (clusterIndex / DISC_HASHES_PER_LEVEL) % DISC_HASHES_PER_LEVEL;
+	if (OSIOSCCheckDiHashes(_diDecData, &_diDecHashes, h1Index, h2Index, h3Hash) != IPC_SUCCESS)
+		return DI_RESULT_SECURITY;
+
+	state->ClusterCacheValid = true;
+	state->CachedClusterIndex = clusterIndex;
+	return DI_RESULT_OK;
+}
+
+static s32 ReadEncryptedPartition(DiState* state, u64 logicalOffset, u32 length, void* out)
+{
+	u8* dst = (u8*)out;
+	u32 remaining = length;
+	u64 cursor = logicalOffset;
+
+	while (remaining > 0)
+	{
+		u32 clusterIndex = (u32)(cursor / DISC_CLUSTER_DATA_SIZE);
+		u32 offsetInCluster = (u32)(cursor % DISC_CLUSTER_DATA_SIZE);
+		u32 chunk = DISC_CLUSTER_DATA_SIZE - offsetInCluster;
+		if (chunk > remaining)
+			chunk = remaining;
+
+		s32 res = LoadAndDecryptCluster(state, clusterIndex);
+		if (res != DI_RESULT_OK)
+			return res;
+
+		memcpy(dst, _diDecData + offsetInCluster, chunk);
+		dst += chunk;
+		cursor += chunk;
+		remaining -= chunk;
+	}
+
+	OSDCFlushRange(out, length);
+	return DI_RESULT_OK;
 }
 
 static s32 HandleOpen(const IpcRequest* request)
@@ -104,8 +229,12 @@ static s32 HandleIoctl(DiState* state, IpcMessage* message, bool* isAsync)
 			if (out == NULL || ioctl->IoLength < length || length == 0 || (length & 0x1FU) != 0)
 				return DI_RESULT_INVALID;
 
-			u64 byteOffset = state->DataOffset + ((u64)offsetWords << 2);
-			if (state->DataSize != 0 && (byteOffset - state->DataOffset) + length > state->DataSize)
+			u64 logicalOffset = ((u64)offsetWords) << 2;
+			if (state->PartitionEncrypted)
+				return ReadEncryptedPartition(state, logicalOffset, length, out);
+
+			u64 byteOffset = state->DataOffset + logicalOffset;
+			if (state->DataSize != 0 && logicalOffset + length > state->DataSize)
 				return DI_RESULT_INVALID;
 
 			return DiExecuteDmaRead(state, DI_CMD_READ, (u32)(byteOffset >> 2), length, out, length);
@@ -188,22 +317,14 @@ static s32 HandleIoctl(DiState* state, IpcMessage* message, bool* isAsync)
 		case IOCTL_DI_RESET:
 		{
 			bool spinup = (in[1] != 0);
+			CloseCurrentPartition(state);
 			DiResetDrive(state, spinup);
 			return DI_RESULT_OK;
 		}
 
 		case IOCTL_DI_CLOSEPARTITION:
 		{
-			if (state->TitleKeyHandle != 0)
-			{
-				OSIOSCDeleteObject(state->TitleKeyHandle);
-				state->TitleKeyHandle = 0;
-			}
-			state->PartitionOpen = false;
-			state->PartitionEncrypted = false;
-			state->PartitionOffset = 0;
-			state->DataOffset = 0;
-			state->DataSize = 0;
+			CloseCurrentPartition(state);
 			return DI_RESULT_OK;
 		}
 
@@ -267,7 +388,7 @@ static s32 HandleIoctlv(DiState* state, IpcMessage* message)
 	if (ioctlv->Ioctl != IOCTL_DI_OPENPARTITION)
 		return DI_RESULT_INVALID;
 
-	// DVDLowOpenPartition: 3 input vectors (cmd, ticket, certs), 2 output vectors (tmd, error)
+	// DVDLowOpenPartition: 3 input vectors (cmd, ticket, certs), 2 output vectors (tmd, es_error)
 	if (ioctlv->InputArgc != 3 || ioctlv->IoArgc != 2)
 		return DI_RESULT_INVALID;
 
@@ -275,10 +396,14 @@ static s32 HandleIoctlv(DiState* state, IpcMessage* message)
 	if (vec[0].Data == NULL || vec[0].Length < DI_COMMAND_BUFFER_SIZE)
 		return DI_RESULT_INVALID;
 
+	CloseCurrentPartition(state);
+
 	const u32* cmd = (const u32*)vec[0].Data;
 	u64 partOffset = ((u64)cmd[1]) << 2;
 
-	// Read partition header (0x20 bytes at partition offset + 0x2A4 = data offset & size)
+	// Read Wii partition header metadata at partOffset + 0x2A0 (32 bytes):
+	// [0]=+0x2A0 (tail of ticket), [1]=TmdSize, [2]=TmdOffset>>2, [3]=CertSize,
+	// [4]=CertOffset>>2, [5]=H3Offset>>2, [6]=DataOffset>>2, [7]=DataSize>>2
 	u32 partHdr[8] ALIGNED(32);
 	memset(partHdr, 0, sizeof(partHdr));
 	s32 res = DiExecuteDmaRead(state, DI_CMD_READ, (u32)((partOffset + 0x2A0ULL) >> 2), sizeof(partHdr), partHdr,
@@ -286,13 +411,118 @@ static s32 HandleIoctlv(DiState* state, IpcMessage* message)
 	if (res != DI_RESULT_OK)
 		return res;
 
-	// Partition header words at +0x2B4/+0x2B8 (indices 5 and 6 relative to +0x2A0): data offset & data size (in words)
-	u64 dataOff = ((u64)partHdr[5]) << 2;
-	u64 dataSz = ((u64)partHdr[6]) << 2;
+	u32 tmdSize = partHdr[1];
+	u64 tmdOff = ((u64)partHdr[2]) << 2;
+	u32 certSize = partHdr[3];
+	u64 certOff = ((u64)partHdr[4]) << 2;
+	u64 h3Off = ((u64)partHdr[5]) << 2;
+	u64 dataOff = ((u64)partHdr[6]) << 2;
+	u64 dataSz = ((u64)partHdr[7]) << 2;
 
+	// Standard encrypted Wii partition: verify via /dev/es DIVerify to obtain TitleKeyHandle + H3 hash
+	if (tmdSize != 0 && certSize != 0)
+	{
+		if (tmdSize > DI_MAX_TMD_SIZE || certSize > DI_MAX_CERT_SIZE)
+			return DI_RESULT_INVALID;
+
+		// Ticket: caller override in vec[1] or read 0x2A4 bytes from partition start
+		const void* ticketPtr = _diTicketBuf;
+		if (vec[1].Data != NULL && vec[1].Length == DI_TICKET_SIZE)
+		{
+			ticketPtr = vec[1].Data;
+		}
+		else
+		{
+			res = DiExecuteDmaRead(state, DI_CMD_READ, (u32)(partOffset >> 2), DI_TICKET_BUF_SIZE, _diTicketBuf,
+			                       DI_TICKET_BUF_SIZE);
+			if (res != DI_RESULT_OK)
+				return res;
+		}
+
+		// TMD: read from disc and copy to caller vec[3] if supplied
+		u32 tmdReadLen = AlignUp32(tmdSize);
+		if (tmdReadLen > DI_MAX_TMD_SIZE)
+			return DI_RESULT_INVALID;
+		res = DiExecuteDmaRead(state, DI_CMD_READ, (u32)((partOffset + tmdOff) >> 2), tmdReadLen, _diTmdBuf,
+		                       tmdReadLen);
+		if (res != DI_RESULT_OK)
+			return res;
+
+		if (vec[3].Data != NULL && vec[3].Length >= tmdSize)
+		{
+			memcpy(vec[3].Data, _diTmdBuf, tmdSize);
+			OSDCFlushRange(vec[3].Data, tmdSize);
+		}
+
+		// Certificate chain: caller override in vec[2] or read from disc
+		const void* certPtr = _diCertBuf;
+		u32 certLen = certSize;
+		if (vec[2].Data != NULL && vec[2].Length > 0)
+		{
+			certPtr = vec[2].Data;
+			certLen = vec[2].Length;
+		}
+		else
+		{
+			u32 certReadLen = AlignUp32(certSize);
+			if (certReadLen > DI_MAX_CERT_SIZE)
+				return DI_RESULT_INVALID;
+			res = DiExecuteDmaRead(state, DI_CMD_READ, (u32)((partOffset + certOff) >> 2), certReadLen, _diCertBuf,
+			                       certReadLen);
+			if (res != DI_RESULT_OK)
+				return res;
+		}
+
+		s32 esFd = OSOpenFD(ES_DEVICE_PATH, 0);
+		if (esFd < 0)
+			return DI_RESULT_SECURITY;
+
+		u32 keyHandle = 0;
+		FinalShaHash h3Hash;
+		memset(h3Hash, 0, sizeof(h3Hash));
+
+		IoctlvMessageData esVecs[6];
+		esVecs[0].Data = (void*)certPtr;
+		esVecs[0].Length = certLen;
+		esVecs[1].Data = NULL;
+		esVecs[1].Length = 0;
+		esVecs[2].Data = (void*)ticketPtr;
+		esVecs[2].Length = DI_TICKET_SIZE;
+		esVecs[3].Data = _diTmdBuf;
+		esVecs[3].Length = tmdSize;
+		esVecs[4].Data = &keyHandle;
+		esVecs[4].Length = sizeof(keyHandle);
+		esVecs[5].Data = h3Hash;
+		esVecs[5].Length = sizeof(h3Hash);
+
+		s32 esRet = OSIoctlvFD(esFd, ES_IOCTLV_DIVERIFY, 4, 2, esVecs);
+		OSCloseFD(esFd);
+
+		if (vec[4].Data != NULL && vec[4].Length >= sizeof(u32))
+		{
+			*(s32*)vec[4].Data = esRet;
+			OSDCFlushRange(vec[4].Data, sizeof(u32));
+		}
+
+		if (esRet != IPC_SUCCESS)
+			return DI_RESULT_SECURITY;
+
+		state->PartitionOpen = true;
+		state->PartitionEncrypted = true;
+		state->PartitionOffset = partOffset;
+		state->H3Offset = partOffset + h3Off;
+		state->DataOffset = partOffset + dataOff;
+		state->DataSize = dataSz;
+		state->TitleKeyHandle = keyHandle;
+		memcpy(state->H3TableHash, h3Hash, sizeof(h3Hash));
+		return DI_RESULT_OK;
+	}
+
+	// Unencrypted partition fallback (TmdSize == 0)
 	state->PartitionOpen = true;
 	state->PartitionEncrypted = false;
 	state->PartitionOffset = partOffset;
+	state->H3Offset = partOffset + h3Off;
 	state->DataOffset = partOffset + dataOff;
 	state->DataSize = dataSz;
 
@@ -310,6 +540,7 @@ s32 DiInit(DiState* state, void** queueBuf, u32 queueLen, void** irqQueueBuf, u3
 	memset(state, 0, sizeof(*state));
 	state->QueueId = -1;
 	state->IrqQueueId = -1;
+	state->H3CacheBaseByte = 0xFFFFFFFFU;
 
 	s32 ret = OSCreateMessageQueue(queueBuf, queueLen);
 	if (ret < 0)

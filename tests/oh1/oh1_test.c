@@ -20,7 +20,15 @@
 #include "oh1/test_devices.h"
 #include "runtime/test.h"
 
+#ifdef OHCI_TEST_OH0
+#define REGISTERS         ((volatile OhciRegs*)0x0D058000)
+#define EXPECTED_HCCA     0x13870000U
+#define OHCI_TEST_NAME    "oh0"
+#else
 #define REGISTERS         ((volatile OhciRegs*)0x0D068000)
+#define EXPECTED_HCCA     0x13880000U
+#define OHCI_TEST_NAME    "oh1"
+#endif
 #define SETUP_SIZE        8 // it is part of the result of a control transfer
 #define BUFFER_SIZE       0x2000
 #define PAGE_SIZE         0x1000
@@ -174,7 +182,7 @@ static void TestStart(void)
 	CHECK_EQUAL(REGISTERS->FrameInterrupt & 0x3FFF, 11999);
 	CHECK_EQUAL(REGISTERS->FrameInterrupt >> 16, (11999 * 6 - 1260) / 7);
 	CHECK_EQUAL(REGISTERS->PeriodicStart, 11999 * 9 / 10);
-	CHECK_EQUAL((u32)REGISTERS->Hcca, 0x13880000);
+	CHECK_EQUAL((u32)REGISTERS->Hcca, EXPECTED_HCCA);
 	CHECK_EQUAL(ControllerGetPortStatus(0), RH_PS_CCS | RH_PS_PES | RH_PS_PPS);
 	CHECK_EQUAL(ControllerGetPortStatus(1), RH_PS_PPS);
 
@@ -233,11 +241,11 @@ static void TestBrokenController(void)
 static void TestOpen(void)
 {
 	StartWithBluetooth();
-	CHECK_EQUAL(Oh1Open("/dev/usb/oh1"), OH1_HUB_HANDLE);
+	CHECK_EQUAL(Oh1Open(OHCI_TEST_PREFIX), OH1_HUB_HANDLE);
 	CHECK_EQUAL(Oh1Close(OH1_HUB_HANDLE), IPC_SUCCESS);
 
-	static const char* const paths[] = { "/dev/usb/oh1/57e/305", "/dev/usb/oh1/57E/305",
-		                                 "/dev/usb/oh1/0x57e/0X0305", "/dev/usb/oh1/057e/305/" };
+	static const char* const paths[] = { OHCI_TEST_PREFIX "/57e/305", OHCI_TEST_PREFIX "/57E/305",
+		                                 OHCI_TEST_PREFIX "/0x57e/0X0305", OHCI_TEST_PREFIX "/057e/305/" };
 	for (u32 index = 0; index < ARRAY_LENGTH(paths); index++)
 	{
 		const s32 handle = Oh1Open(paths[index]);
@@ -246,21 +254,21 @@ static void TestOpen(void)
 	}
 
 	static const char* const wrongPaths[] = {
-		"/dev/usb/oh1/57e/306",
-		"/dev/usb/oh1/57e",
-		"/dev/usb/oh1/57e/",
-		"/dev/usb/oh1/",
-		"/dev/usb/oh1x",
+		OHCI_TEST_PREFIX "/57e/306",
+		OHCI_TEST_PREFIX "/57e",
+		OHCI_TEST_PREFIX "/57e/",
+		OHCI_TEST_PREFIX "/",
+		OHCI_TEST_PREFIX "x",
 		// the root hub and unused places in the list are no devices
-		"/dev/usb/oh1/0/0",
+		OHCI_TEST_PREFIX "/0/0",
 		// 64 characters, the longest path of IOS
-		"/dev/usb/oh1/57e57e57e57e57e57e57e57e57e57e57e57e57e57e57e57e57",
-		"/dev/usb/oh1/57f/305305305305305305305305305305305305305305305305",
+		OHCI_TEST_PREFIX "/57e57e57e57e57e57e57e57e57e57e57e57e57e57e57e57e57",
+		OHCI_TEST_PREFIX "/57f/305305305305305305305305305305305305305305305305",
 	};
 	for (u32 index = 0; index < ARRAY_LENGTH(wrongPaths); index++) CHECK(Oh1Open(wrongPaths[index]) < 0);
 
 	// what is behind the end of the path does not count
-	static const char noProduct[] = "/dev/usb/oh1/57e\0"
+	static const char noProduct[] = OHCI_TEST_PREFIX "/57e\0"
 	                                "305";
 	CHECK(Oh1Open(noProduct) < 0);
 
@@ -1141,7 +1149,7 @@ int main(void)
 		TestMemory();
 	if (TestIsPart("interruptions"))
 		TestInterruptions();
-	TestPrint("oh1: %u bytes of the stack and %u of the stack for interrupts\n", Oh1GetStackUse(false),
+	TestPrint("%s: %u bytes of the stack and %u of the stack for interrupts\n", OHCI_TEST_NAME, Oh1GetStackUse(false),
 	          Oh1GetStackUse(true));
-	return TestFinish("oh1");
+	return TestFinish(OHCI_TEST_NAME);
 }

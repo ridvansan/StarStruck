@@ -20,10 +20,21 @@ IOS. oh1 - usb ohci implementation in ios
 #include "communications.h"
 #include "module.h"
 
+#ifndef OHCI_REG_BASE
 #define OHCI_REG_BASE ((void*)0x0d060000)
+#endif
+#ifndef OHCI_IRQ
+#define OHCI_IRQ IRQ_OHCI1
+#endif
+#ifndef OHCI_HCCA_BASE
+#define OHCI_HCCA_BASE ((void*)0x13880000)
+#endif
+#ifndef OHCI_MODULE_NAME
+#define OHCI_MODULE_NAME "OH1"
+#endif
 
 static char _deviceName[16];
-static OhciHcca* _hcca = (void*)0x13880000;
+static OhciHcca* _hcca = OHCI_HCCA_BASE;
 static EhciRegisters* _ehciRegisters = (EhciRegisters*)EHCI_REG_BASE;
 static s16 _rootHubFileDescriptor = 0x7fff;
 static s32 _deviceQueueId;
@@ -430,7 +441,7 @@ int main(void)
 	OH1ModuleControl* module = NULL;
 
 	OSSetThreadPriority(0, 0x60);
-	printk("%s\n", "$IOSVersion: OH1: " __DATE__ " " __TIME__ " 64M $");
+	printk("%s\n", "$IOSVersion: " OHCI_MODULE_NAME ": " __DATE__ " " __TIME__ " 64M $");
 	rc = CreateHeap();
 	if (rc < 0)
 		goto error;
@@ -442,12 +453,12 @@ int main(void)
 		goto error;
 	}
 
-	rc = CreateUSBDeviceQueue(module, IRQ_OHCI1);
+	rc = CreateUSBDeviceQueue(module, OHCI_IRQ);
 	if (rc < 0)
 		goto error;
 
 	module->HardwareRegisters = OHCI_REG_BASE;
-	module->DeviceEvent = IRQ_OHCI1;
+	module->DeviceEvent = OHCI_IRQ;
 	module->AHBDeviceToFlush = AHB_OHCI;
 	module->AHBDevice = AHB_OHCI;
 	module->Hcca = _hcca;

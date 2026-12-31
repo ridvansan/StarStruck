@@ -29,6 +29,8 @@
 #define IOCTL_SDI_GETSTATUS     0x0B
 #define IOCTL_SDI_GETOCR        0x0C
 
+#define IOCTL_USBV0_GETHUBSTATUS 0x05
+
 static void* xfb = NULL;
 static GXRModeObj* vmode = NULL;
 static volatile u32 g_lastStmEvent = 0;
@@ -53,7 +55,7 @@ static s32 stm_ioctl_u32(s32 fd, u32 ioctl, u32 inVal, u32* outVal)
 
 static void run_starstruck_hardware_tests(void)
 {
-	printf("\n=== StarStruck STM + DI + SDI + OH1 Hardware Test ===\n");
+	printf("\n=== StarStruck STM + DI + SDI + OH0 + OH1 Hardware Test ===\n");
 
 	// Stage 1: Open /dev/stm/immediate & check version + blue slot LED
 	s32 stmFd = -1;
@@ -64,7 +66,7 @@ static void run_starstruck_hardware_tests(void)
 			break;
 		usleep(100000);
 	}
-	printf("[1/5] IOS_Open(\"/dev/stm/immediate\") -> %d\n", stmFd);
+	printf("[1/6] IOS_Open(\"/dev/stm/immediate\") -> %d\n", stmFd);
 	if (stmFd >= 0)
 	{
 		u32 ver = 0;
@@ -84,11 +86,11 @@ static void run_starstruck_hardware_tests(void)
 	// Stage 2: Register libogc STM EventHook (physical Power / Reset buttons!)
 	s32 stmInit = __STM_Init();
 	STM_RegisterEventHandler(on_stm_event);
-	printf("[2/5] __STM_Init() -> %d (tap Wii Reset/Power to test EventHook!)\n", stmInit);
+	printf("[2/6] __STM_Init() -> %d (tap Wii Reset/Power to test EventHook!)\n", stmInit);
 
 	// Stage 3: Probe /dev/di (Disc Interface)
 	s32 diFd = IOS_Open("/dev/di", 0);
-	printf("[3/5] IOS_Open(\"/dev/di\") -> %d\n", diFd);
+	printf("[3/6] IOS_Open(\"/dev/di\") -> %d\n", diFd);
 	if (diFd >= 0)
 	{
 		u32 diIn[8] ATTRIBUTE_ALIGN(32) = { 0 };
@@ -117,7 +119,7 @@ static void run_starstruck_hardware_tests(void)
 
 	// Stage 4: Probe /dev/sdio/slot0 (SD Host Controller)
 	s32 sdiFd = IOS_Open("/dev/sdio/slot0", 0);
-	printf("[4/5] IOS_Open(\"/dev/sdio/slot0\") -> %d\n", sdiFd);
+	printf("[4/6] IOS_Open(\"/dev/sdio/slot0\") -> %d\n", sdiFd);
 	if (sdiFd >= 0)
 	{
 		u32 sdiOut[8] ATTRIBUTE_ALIGN(32) = { 0 };
@@ -148,8 +150,22 @@ static void run_starstruck_hardware_tests(void)
 		IOS_Close(sdiFd);
 	}
 
-	// Stage 5: Start WPAD under StarStruck OH1 and control STM live with Wiimote
-	printf("[5/5] Starting WPAD_Init() under StarStruck OH1...\n");
+	// Stage 5: Probe /dev/usb/oh0 (External USB 1.1 Root Hub)
+	s32 oh0Fd = IOS_Open("/dev/usb/oh0", 0);
+	printf("[5/6] IOS_Open(\"/dev/usb/oh0\") -> %d\n", oh0Fd);
+	if (oh0Fd >= 0)
+	{
+		u32 hubStatus[8] ATTRIBUTE_ALIGN(32) = { 0 };
+		DCFlushRange(hubStatus, sizeof(u32));
+		s32 hubRet = IOS_Ioctl(oh0Fd, IOCTL_USBV0_GETHUBSTATUS, NULL, 0, hubStatus, sizeof(u32));
+		DCInvalidateRange(hubStatus, sizeof(u32));
+		printf("      OH0 GETHUBSTATUS -> ret=%d rhDescA=0x%08X (ports=%u)\n",
+		       hubRet, hubStatus[0], hubStatus[0] & 0xFF);
+		IOS_Close(oh0Fd);
+	}
+
+	// Stage 6: Start WPAD under StarStruck OH1 and control STM live with Wiimote
+	printf("[6/6] Starting WPAD_Init() under StarStruck OH1...\n");
 	printf("      Wiimote Controls:\n");
 	printf("        [1] LED Bright   [2] LED Dim   [+] LED Flash   [-] LED Off\n");
 	printf("        [B] Toggle Rumble              [HOME] Hot Reset Wii\n\n");
@@ -243,8 +259,8 @@ int main(int argc, char** argv)
 	WPAD_Init();
 	PAD_Init();
 
-	printf("StarStruck STM + DI + SDI + OH1 Loader\n");
-	printf("--------------------------------------\n");
+	printf("StarStruck STM + DI + SDI + OH0 + OH1 Loader\n");
+	printf("--------------------------------------------\n");
 	if (read32(0x0d800064) != 0xFFFFFFFF)
 	{
 		printf("ERROR: AHB Access Disabled (enable <ahb_access/> in meta.xml)\n");
@@ -253,7 +269,7 @@ int main(int argc, char** argv)
 	}
 
 	printf("AHB Access: ENABLED\n");
-	printf("Press [A] on Wiimote to boot StarStruck (FS + ES + OH1 + STM + DI + SDI)\n");
+	printf("Press [A] on Wiimote to boot StarStruck (FS+ES+OH0+OH1+STM+DI+SDI)\n");
 	printf("Press [HOME] to return to Homebrew Channel\n\n");
 	write16(0x0d8b420a, 0);
 

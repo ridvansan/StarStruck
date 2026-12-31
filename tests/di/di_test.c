@@ -24,7 +24,8 @@ u32 DiMockRegs[0x10] ALIGNED(32);
 
 // ---- Mock DI hardware & IOS syscalls ----
 
-static u8 MockDisc[0x4000] ALIGNED(32);
+// Large enough for disc header + unencrypted partition + 2 encrypted Wii clusters (2 * 0x8000 = 0x10000)
+static u8 MockDisc[0x14000] ALIGNED(64);
 static u8 MockInquiry[0x20] ALIGNED(32);
 static bool MockResetAsserted;
 static u32 MockResetCount;
@@ -33,6 +34,22 @@ static bool MockDvdReadDisabled;
 static bool MockForceDriveError;
 static u32 MockDriveErrorCode;
 static u32 MockLastImmCmd;
+static u32 MockDmaReadCount;
+
+// Mock ES / IOSC state
+static s32 MockEsOpenResult;
+static s32 MockEsVerifyResult;
+static u32 MockEsReturnedKeyHandle;
+static u32 MockEsVerifyCalls;
+static u32 MockDeletedKeyHandle;
+static u32 MockDeleteKeyCount;
+static u32 MockDecryptCalls;
+static u32 MockHashCheckCalls;
+static bool MockForceHashFailure;
+static u32 MockLastH1Index;
+static u32 MockLastH2Index;
+static FinalShaHash MockLastH3;
+static FinalShaHash MockExpectedH3;
 
 static s32 LastReplyResult;
 static IpcMessage* LastReplyMessage;
@@ -103,6 +120,7 @@ static void SimulateDriveHardware(void)
 
 	if (cr & DICR_DMA)
 	{
+		MockDmaReadCount++;
 		u8* dst = (u8*)mar;
 		if (cmd0 == DI_CMD_INQUIRY)
 		{
@@ -133,6 +151,97 @@ static void SimulateDriveHardware(void)
 
 	(void)cmd2;
 	WriteReg(0x00, ReadReg(0x00) | DISR_TCINT);
+}
+
+// Reversible 16-byte CBC block transform (cipher: C_i = (P_i ^ C_{i-1}) ^ keyByte; decrypt: P_i = (C_i ^ keyByte) ^ C_{i-1})
+static void MockCbcEncrypt(u32 keyHandle, const u8 iv[16], const u8* in, u32 len, u8* out)
+{
+	u8 prev[16];
+	memcpy(prev, iv, 16);
+	u8 keyByte = (u8)(keyHandle ^ 0x5A);
+	for (u32 off = 0; off < len; off += 16)
+	{
+		for (u32 b = 0; b < 16; b++)
+			out[off + b] = (u8)(in[off + b] ^ prev[b] ^ keyByte ^ (u8)b);
+		memcpy(prev, out + off, 16);
+	}
+}
+
+s32 OSIOSCDecrypt(u32 keyHandle, void* ivData, const void* inputData, u32 dataSize, void* outputData)
+{
+	MockDecryptCalls++;
+	if (keyHandle != MockEsReturnedKeyHandle || (dataSize & 0xFU) != 0)
+		return IPC_EINVAL;
+
+	u8 prev[16];
+	memcpy(prev, ivData, 16);
+	const u8* in = (const u8*)inputData;
+	u8* out = (u8*)outputData;
+	u8 keyByte = (u8)(keyHandle ^ 0x5A);
+	for (u32 off = 0; off < dataSize; off += 16)
+	{
+		u8 nextPrev[16];
+		memcpy(nextPrev, in + off, 16);
+		for (u32 b = 0; b < 16; b++)
+			out[off + b] = (u8)(in[off + b] ^ keyByte ^ (u8)b ^ prev[b]);
+		memcpy(prev, nextPrev, 16);
+	}
+	memcpy(ivData, prev, 16);
+	return IPC_SUCCESS;
+}
+
+s32 OSIOSCCheckDiHashes(void* data, const DiscClusterHashes* hashes, u32 h1Index, u32 h2Index, const FinalShaHash h3)
+{
+	MockHashCheckCalls++;
+	MockLastH1Index = h1Index;
+	MockLastH2Index = h2Index;
+	memcpy(MockLastH3, h3, sizeof(FinalShaHash));
+
+	if (MockForceHashFailure)
+		return IPC_CHECKVALUE;
+
+	// Verify decrypted H0 tag matches decrypted data marker & H3 matches expected entry
+	const u8* bytes = (const u8*)data;
+	if (hashes->H0[0][0] != bytes[0] || hashes->H0[0][1] != bytes[1])
+		return IPC_CHECKVALUE;
+	if (memcmp(h3, MockExpectedH3, sizeof(FinalShaHash)) != 0)
+		return IPC_CHECKVALUE;
+
+	return IPC_SUCCESS;
+}
+
+s32 OSOpenFD(const char* path, int mode UNUSED)
+{
+	if (strcmp(path, ES_DEVICE_PATH) == 0)
+		return MockEsOpenResult;
+	return IPC_ENOENT;
+}
+
+s32 OSCloseFD(s32 fd UNUSED)
+{
+	return IPC_SUCCESS;
+}
+
+s32 OSIoctlvFD(s32 fd, u32 requestId, u32 vectorInputCount, u32 vectorIOCount, IoctlvMessageData* vectors)
+{
+	if (fd != MockEsOpenResult || requestId != ES_IOCTLV_DIVERIFY)
+		return IPC_EINVAL;
+
+	CHECK_EQUAL(vectorInputCount, 4U);
+	CHECK_EQUAL(vectorIOCount, 2U);
+	CHECK(vectors[0].Data != NULL && vectors[0].Length > 0);
+	CHECK(vectors[2].Data != NULL && vectors[2].Length == DI_TICKET_SIZE);
+	CHECK(vectors[3].Data != NULL && vectors[3].Length > 0);
+	CHECK(vectors[4].Data != NULL && vectors[4].Length == sizeof(u32));
+	CHECK(vectors[5].Data != NULL && vectors[5].Length == sizeof(FinalShaHash));
+
+	MockEsVerifyCalls++;
+	if (MockEsVerifyResult != IPC_SUCCESS)
+		return MockEsVerifyResult;
+
+	*(u32*)vectors[4].Data = MockEsReturnedKeyHandle;
+	memset(vectors[5].Data, 0x33, sizeof(FinalShaHash));
+	return IPC_SUCCESS;
 }
 
 s32 OSCreateMessageQueue(void* ptr UNUSED, u32 size UNUSED)
@@ -230,8 +339,10 @@ bool OSGetDvdReadDisable(void)
 	return MockDvdReadDisabled;
 }
 
-s32 OSIOSCDeleteObject(u32 keyHandle UNUSED)
+s32 OSIOSCDeleteObject(u32 keyHandle)
 {
+	MockDeletedKeyHandle = keyHandle;
+	MockDeleteKeyCount++;
 	return IPC_SUCCESS;
 }
 
@@ -248,22 +359,22 @@ static void ResetEnv(void)
 	memset(MockInquiry, 0, sizeof(MockInquiry));
 
 	// Populate recognizable inquiry & disc data
-	// Inquiry: revision 0x20080714 at +0x04
 	MockInquiry[4] = 0x20;
 	MockInquiry[5] = 0x08;
 	MockInquiry[6] = 0x07;
 	MockInquiry[7] = 0x14;
-	// Disc ID: "RMGE01" (Super Mario Galaxy) + Wii magic 0x5D1C9EA3 at +0x18
 	memcpy(MockDisc, "RMGE01", 6);
 	MockDisc[0x18] = 0x5D;
 	MockDisc[0x19] = 0x1C;
 	MockDisc[0x1A] = 0x9E;
 	MockDisc[0x1B] = 0xA3;
 
-	// Mock partition at offset 0x1000: header at 0x1000 + 0x2A0 has dataOffset=0x400 (words: 0x100) at [5], dataSize=0x800 (words: 0x200) at [6]
+	// Mock unencrypted partition at offset 0x1000:
+	// [1]=TmdSize=0, [5]=H3Offset=0, [6]=DataOffset>>2 (0x400 -> 0x100), [7]=DataSize>>2 (0x800 -> 0x200)
 	u32* partHdr = (u32*)(MockDisc + 0x12A0);
-	partHdr[5] = 0x00000100U; // +0x400 bytes from partition start -> 0x1400
-	partHdr[6] = 0x00000200U; // 0x800 bytes size
+	partHdr[1] = 0;
+	partHdr[6] = 0x00000100U; // +0x400 bytes -> 0x1400
+	partHdr[7] = 0x00000200U; // 0x800 bytes size
 	for (u32 i = 0; i < 0x100; i++)
 		MockDisc[0x1400 + i] = (u8)(i ^ 0xA5);
 
@@ -274,6 +385,21 @@ static void ResetEnv(void)
 	MockForceDriveError = false;
 	MockDriveErrorCode = 0x052400;
 	MockLastImmCmd = 0;
+	MockDmaReadCount = 0;
+
+	MockEsOpenResult = 7;
+	MockEsVerifyResult = IPC_SUCCESS;
+	MockEsReturnedKeyHandle = 42;
+	MockEsVerifyCalls = 0;
+	MockDeletedKeyHandle = 0;
+	MockDeleteKeyCount = 0;
+	MockDecryptCalls = 0;
+	MockHashCheckCalls = 0;
+	MockForceHashFailure = false;
+	MockLastH1Index = 99;
+	MockLastH2Index = 99;
+	memset(MockLastH3, 0, sizeof(MockLastH3));
+	memset(MockExpectedH3, 0x77, sizeof(MockExpectedH3));
 
 	LastReplyResult = 0;
 	LastReplyMessage = NULL;
@@ -313,6 +439,37 @@ static s32 SendDiIoctl(u32 ioctl, u32 a1, u32 a2, void* outBuf, u32 outLen)
 	msg.Request.Message.Ioctl.InputLength = sizeof(inBuf);
 	msg.Request.Message.Ioctl.IoBuffer = outBuf;
 	msg.Request.Message.Ioctl.IoLength = outLen;
+
+	u32 before = ReplyCount;
+	DiProcessMessage(&State, &msg);
+	CHECK_EQUAL(ReplyCount, before + 1);
+	return LastReplyResult;
+}
+
+static s32 SendOpenPartition(u32 partByteOffset, void* tmdOut, u32 tmdOutLen, u32* esErrOut)
+{
+	u32 cmd[8] ALIGNED(32);
+	memset(cmd, 0, sizeof(cmd));
+	cmd[0] = IOCTL_DI_OPENPARTITION << 24;
+	cmd[1] = partByteOffset >> 2;
+
+	IoctlvMessageData vecs[5];
+	memset(vecs, 0, sizeof(vecs));
+	vecs[0].Data = cmd;
+	vecs[0].Length = sizeof(cmd);
+	vecs[3].Data = tmdOut;
+	vecs[3].Length = tmdOutLen;
+	vecs[4].Data = esErrOut;
+	vecs[4].Length = esErrOut ? sizeof(u32) : 0;
+
+	IpcMessage msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.Request.Command = IOS_IOCTLV;
+	msg.Request.FileDescriptor = DI_FD_HANDLE;
+	msg.Request.Message.Ioctlv.Ioctl = IOCTL_DI_OPENPARTITION;
+	msg.Request.Message.Ioctlv.InputArgc = 3;
+	msg.Request.Message.Ioctlv.IoArgc = 2;
+	msg.Request.Message.Ioctlv.MessageData = vecs;
 
 	u32 before = ReplyCount;
 	DiProcessMessage(&State, &msg);
@@ -367,7 +524,7 @@ static void TestUnencryptedReadAndSecurity(void)
 	CHECK(MockDvdReadDisabled);
 }
 
-static void TestPartitionOpenReadClose(void)
+static void TestUnencryptedPartitionOpenReadClose(void)
 {
 	ResetEnv();
 	u8 buf[0x40] ALIGNED(32);
@@ -376,34 +533,11 @@ static void TestPartitionOpenReadClose(void)
 	// Reading without open partition fails with security error
 	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_READ, 0x40, 0, buf, sizeof(buf)), DI_RESULT_SECURITY);
 
-	// Open partition at offset 0x1000 (words: 0x400)
-	u32 cmd[8] ALIGNED(32);
-	memset(cmd, 0, sizeof(cmd));
-	cmd[0] = IOCTL_DI_OPENPARTITION << 24;
-	cmd[1] = 0x1000 >> 2;
-	u32 errOut[8] ALIGNED(32);
-	memset(errOut, 0xFF, sizeof(errOut));
-
-	IoctlvMessageData vecs[5];
-	memset(vecs, 0, sizeof(vecs));
-	vecs[0].Data = cmd;
-	vecs[0].Length = sizeof(cmd);
-	vecs[4].Data = errOut;
-	vecs[4].Length = sizeof(errOut);
-
-	IpcMessage msg;
-	memset(&msg, 0, sizeof(msg));
-	msg.Request.Command = IOS_IOCTLV;
-	msg.Request.FileDescriptor = DI_FD_HANDLE;
-	msg.Request.Message.Ioctlv.Ioctl = IOCTL_DI_OPENPARTITION;
-	msg.Request.Message.Ioctlv.InputArgc = 3;
-	msg.Request.Message.Ioctlv.IoArgc = 2;
-	msg.Request.Message.Ioctlv.MessageData = vecs;
-
-	DiProcessMessage(&State, &msg);
-	CHECK_EQUAL(LastReplyResult, DI_RESULT_OK);
-	CHECK_EQUAL(errOut[0], 0);
+	u32 errOut = 0xFFFFFFFFU;
+	CHECK_EQUAL(SendOpenPartition(0x1000, NULL, 0, &errOut), DI_RESULT_OK);
+	CHECK_EQUAL(errOut, 0U);
 	CHECK(State.PartitionOpen);
+	CHECK(!State.PartitionEncrypted);
 
 	// Read 0x40 bytes from offset 0 inside partition -> MockDisc + 0x1400
 	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_READ, 0x40, 0, buf, sizeof(buf)), DI_RESULT_OK);
@@ -413,6 +547,129 @@ static void TestPartitionOpenReadClose(void)
 	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_CLOSEPARTITION, 0, 0, NULL, 0), DI_RESULT_OK);
 	CHECK(!State.PartitionOpen);
 	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_READ, 0x40, 0, buf, sizeof(buf)), DI_RESULT_SECURITY);
+}
+
+static void TestEncryptedWiiPartitionAndClusterCache(void)
+{
+	ResetEnv();
+
+	// Layout encrypted partition starting at 0x2000 inside MockDisc:
+	//   +0x000..+0x2A3 : Ticket (0x2A4)
+	//   +0x2A0..+0x2BF : Partition header metadata
+	//   +0x300..+0x507 : TMD (0x208 bytes)
+	//   +0x600..+0x9FF : Cert chain (0x400 bytes)
+	//   +0x1000..+0x17FF : H3 hash table (entry 0 at +0x1000)
+	//   +0x2000..+0x11FFF : Encrypted data (2 clusters: 2 * 0x8000 = 0x10000)
+	const u32 partBase = 0x2000;
+	const u32 tmdSize = 0x208;
+	const u32 tmdOff = 0x300;
+	const u32 certSize = 0x400;
+	const u32 certOff = 0x600;
+	const u32 h3Off = 0x1000;
+	const u32 dataOff = 0x2000;
+	const u32 dataSize = 2 * DI_CLUSTER_RAW_SIZE;
+
+	memset(MockDisc + partBase, 0x11, DI_TICKET_SIZE);
+	u32* hdr = (u32*)(MockDisc + partBase + 0x2A0);
+	hdr[1] = tmdSize;
+	hdr[2] = tmdOff >> 2;
+	hdr[3] = certSize;
+	hdr[4] = certOff >> 2;
+	hdr[5] = h3Off >> 2;
+	hdr[6] = dataOff >> 2;
+	hdr[7] = dataSize >> 2;
+
+	for (u32 i = 0; i < tmdSize; i++)
+		MockDisc[partBase + tmdOff + i] = (u8)(0xC0 + (i & 0x3F));
+	memset(MockDisc + partBase + certOff, 0x55, certSize);
+	memcpy(MockDisc + partBase + h3Off, MockExpectedH3, sizeof(FinalShaHash));
+
+	// Build 2 encrypted Wii clusters (cluster 0 & cluster 1) with deterministic plaintext
+	static u8 plain0[DISC_CLUSTER_DATA_SIZE] ALIGNED(64);
+	static u8 plain1[DISC_CLUSTER_DATA_SIZE] ALIGNED(64);
+	DiscClusterHashes h0, h1;
+	memset(&h0, 0, sizeof(h0));
+	memset(&h1, 0, sizeof(h1));
+
+	for (u32 i = 0; i < DISC_CLUSTER_DATA_SIZE; i++)
+	{
+		plain0[i] = (u8)((i * 3 + 0x10) & 0xFF);
+		plain1[i] = (u8)((i * 5 + 0x80) & 0xFF);
+	}
+	h0.H0[0][0] = plain0[0];
+	h0.H0[0][1] = plain0[1];
+	h1.H0[0][0] = plain1[0];
+	h1.H0[0][1] = plain1[1];
+
+	u8 zeroIv[16];
+	memset(zeroIv, 0, sizeof(zeroIv));
+
+	// Encrypt cluster 0: hash block with zero IV, then data with ENCRYPTED bytes [0x3D0..0x3DF] as IV
+	u8* c0 = MockDisc + partBase + dataOff;
+	MockCbcEncrypt(MockEsReturnedKeyHandle, zeroIv, (const u8*)&h0, sizeof(DiscClusterHashes), c0);
+	MockCbcEncrypt(MockEsReturnedKeyHandle, c0 + 0x3D0, plain0, DISC_CLUSTER_DATA_SIZE, c0 + 0x400);
+
+	// Encrypt cluster 1
+	u8* c1 = c0 + DI_CLUSTER_RAW_SIZE;
+	MockCbcEncrypt(MockEsReturnedKeyHandle, zeroIv, (const u8*)&h1, sizeof(DiscClusterHashes), c1);
+	MockCbcEncrypt(MockEsReturnedKeyHandle, c1 + 0x3D0, plain1, DISC_CLUSTER_DATA_SIZE, c1 + 0x400);
+
+	// Open encrypted partition -> ES DIVerify runs & TMD is returned in vec[3]
+	u8 tmdOut[0x240] ALIGNED(32);
+	memset(tmdOut, 0, sizeof(tmdOut));
+	u32 esErr = 0xFFFFFFFFU;
+	CHECK_EQUAL(SendOpenPartition(partBase, tmdOut, sizeof(tmdOut), &esErr), DI_RESULT_OK);
+	CHECK_EQUAL(esErr, 0U);
+	CHECK_EQUAL(MockEsVerifyCalls, 1U);
+	CHECK(State.PartitionOpen);
+	CHECK(State.PartitionEncrypted);
+	CHECK_EQUAL(State.TitleKeyHandle, MockEsReturnedKeyHandle);
+	CHECK_BYTES(tmdOut, MockDisc + partBase + tmdOff, tmdSize);
+
+	// Read 0x100 bytes from cluster 0 (offset 0x40)
+	u8 readBuf[0x100] ALIGNED(32);
+	memset(readBuf, 0, sizeof(readBuf));
+	u32 dmaBefore = MockDmaReadCount;
+	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_READ, 0x100, 0x40 >> 2, readBuf, sizeof(readBuf)), DI_RESULT_OK);
+	CHECK_BYTES(readBuf, plain0 + 0x40, 0x100);
+	CHECK_EQUAL(MockLastH1Index, 0U);
+	CHECK_EQUAL(MockLastH2Index, 0U);
+	CHECK_BYTES(MockLastH3, MockExpectedH3, sizeof(FinalShaHash));
+	CHECK(MockDmaReadCount > dmaBefore);
+
+	// Second read within cluster 0 must hit the cluster cache (0 extra DMA reads or decrypts!)
+	u32 dmaCached = MockDmaReadCount;
+	u32 decryptCached = MockDecryptCalls;
+	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_READ, 0x80, 0x200 >> 2, readBuf, sizeof(readBuf)), DI_RESULT_OK);
+	CHECK_BYTES(readBuf, plain0 + 0x200, 0x80);
+	CHECK_EQUAL(MockDmaReadCount, dmaCached);
+	CHECK_EQUAL(MockDecryptCalls, decryptCached);
+
+	// Cross-cluster read spanning end of cluster 0 (0x7B80..0x7BFF) and start of cluster 1 (0x0000..0x007F)
+	memset(readBuf, 0, sizeof(readBuf));
+	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_READ, 0x100, 0x7B80 >> 2, readBuf, sizeof(readBuf)), DI_RESULT_OK);
+	CHECK_BYTES(readBuf, plain0 + 0x7B80, 0x80);
+	CHECK_BYTES(readBuf + 0x80, plain1, 0x80);
+	CHECK_EQUAL(MockLastH1Index, 1U);
+	CHECK_EQUAL(MockLastH2Index, 0U);
+
+	// Hash verification failure on uncached cluster must return DI_RESULT_SECURITY
+	MockForceHashFailure = true;
+	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_READ, 0x40, 0, readBuf, sizeof(readBuf)), DI_RESULT_SECURITY);
+	MockForceHashFailure = false;
+
+	// Close partition deletes TitleKeyHandle via OSIOSCDeleteObject
+	CHECK_EQUAL(SendDiIoctl(IOCTL_DI_CLOSEPARTITION, 0, 0, NULL, 0), DI_RESULT_OK);
+	CHECK_EQUAL(MockDeleteKeyCount, 1U);
+	CHECK_EQUAL(MockDeletedKeyHandle, MockEsReturnedKeyHandle);
+	CHECK(!State.PartitionEncrypted);
+
+	// ES DIVerify failure propagates error to vec[4] and returns DI_RESULT_SECURITY
+	MockEsVerifyResult = -1017;
+	esErr = 0;
+	CHECK_EQUAL(SendOpenPartition(partBase, tmdOut, sizeof(tmdOut), &esErr), DI_RESULT_SECURITY);
+	CHECK_EQUAL((s32)esErr, -1017);
+	CHECK(!State.PartitionOpen);
 }
 
 static void TestCoverInterruptResetAndErrors(void)
@@ -480,7 +737,8 @@ int main(void)
 {
 	TestInitOpenAndInquiry();
 	TestUnencryptedReadAndSecurity();
-	TestPartitionOpenReadClose();
+	TestUnencryptedPartitionOpenReadClose();
+	TestEncryptedWiiPartitionAndClusterCache();
 	TestCoverInterruptResetAndErrors();
 	return TestFinish("di");
 }

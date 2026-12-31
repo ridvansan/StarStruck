@@ -19,8 +19,13 @@
 #include "runtime/test.h"
 
 // the second address of the registers, see tests/armsim/armsim.c
+#ifdef OHCI_TEST_OH0
+#define REGISTERS            ((volatile OhciRegs*)0x0D058000)
+#define RESUME_REQUESTS      ((volatile u32*)0x0D058200)
+#else
 #define REGISTERS            ((volatile OhciRegs*)0x0D068000)
 #define RESUME_REQUESTS      ((volatile u32*)0x0D068200)
+#endif
 
 #define RESET_FRAMES         10
 #define RESUME_FRAMES        18

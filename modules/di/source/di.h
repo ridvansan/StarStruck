@@ -12,6 +12,7 @@
 
 #include <types.h>
 #include <ios/di.h>
+#include <ios/iosc.h>
 #include <ios/ipc.h>
 
 // PID 0x03 maps physical 0x0D806000..0x0D806FFF at virtual 0x0D006000..0x0D006FFF.
@@ -61,6 +62,17 @@ extern u32 DiMockRegs[];
 #define DI_CMD_STOP_MOTOR  0xE3000000U
 #define DI_CMD_AUDIO_CFG   0xE4000000U
 
+// ES DIVerify ioctlv command on /dev/es
+#define ES_DEVICE_PATH     "/dev/es"
+#define ES_IOCTLV_DIVERIFY 0x1CU
+
+// Wii partition header / metadata buffer sizes
+#define DI_TICKET_SIZE     0x2A4U
+#define DI_TICKET_BUF_SIZE 0x2C0U
+#define DI_MAX_TMD_SIZE    0x1000U
+#define DI_MAX_CERT_SIZE   0x1000U
+#define DI_H3_CACHE_SIZE   0x800U
+
 // Internal message sentinels
 #define DI_MSG_IRQ         ((void*)0x00000001U)
 #define DI_MSG_TIMEOUT     ((void*)0x00000002U)
@@ -74,10 +86,15 @@ typedef struct
 	bool SpinupEnabled;
 	bool PartitionOpen;
 	bool PartitionEncrypted;
+	bool ClusterCacheValid;
+	u32 CachedClusterIndex;
 	u64 PartitionOffset;
+	u64 H3Offset;
 	u64 DataOffset;
 	u64 DataSize;
 	u32 TitleKeyHandle;
+	u32 H3CacheBaseByte;
+	FinalShaHash H3TableHash;
 	IpcMessage* CoverCloseWaitMsg;
 	u32 LastError;
 } DiState;

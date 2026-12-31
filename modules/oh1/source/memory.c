@@ -14,7 +14,10 @@ IOS. oh1 - usb ohci implementation in ios
 
 #include "memory.h"
 
-#define OH1_HEAP_BASE ((void*)0x13881400)
+#ifndef OHCI_HEAP_BASE
+#define OHCI_HEAP_BASE ((void*)0x13881400)
+#endif
+#define OH1_HEAP_BASE OHCI_HEAP_BASE
 #define OH1_HEAP_SIZE 0x4000
 #define PAGE_SIZE     0x1000
 

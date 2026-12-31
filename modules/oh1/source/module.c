@@ -19,7 +19,10 @@ IOS. oh1 - usb ohci implementation in ios
 #include "communications.h"
 #include "deviceManagement.h"
 
-#define OH1_TRANSFER_BASE   ((void*)0x13880400)
+#ifndef OHCI_TRANSFER_BASE
+#define OHCI_TRANSFER_BASE  ((void*)0x13880400)
+#endif
+#define OH1_TRANSFER_BASE   OHCI_TRANSFER_BASE
 #define OH1_TRANSFER_SIZE   (0x1000)
 /* 63 = 32 + 16 + 8 + 4 + 2 + 1, that is the number of interrupt endpoint
  * descriptors. */
