@@ -242,7 +242,7 @@ void irq_shutdown(void)
 	DisableInterrupts();
 }
 
-void IrqHandler(ThreadContext* context)
+void IrqHandler(ThreadContext* context UNUSED)
 {
 	//Enqueue current thread
 	CurrentThread->ThreadState = Ready;
@@ -264,6 +264,22 @@ void IrqHandler(ThreadContext* context)
 		EnqueueEventHandler(IRQ_TIMER);
 	}
 
+	if (flags & IRQF_EHCI)
+	{
+		//gecko_printf("IRQ: EHCI\n");
+		clear32(HW_ARMIRQMASK, IRQF_EHCI);
+		write32(HW_ARMIRQFLAG, IRQF_EHCI);
+		EnqueueEventHandler(IRQ_EHCI);
+	}
+
+	if (flags & IRQF_OHCI0)
+	{
+		//gecko_printf("IRQ: OHCI0\n");
+		clear32(HW_ARMIRQMASK, IRQF_OHCI0);
+		write32(HW_ARMIRQFLAG, IRQF_OHCI0);
+		EnqueueEventHandler(IRQ_OHCI0);
+	}
+
 	if (flags & IRQF_OHCI1)
 	{
 		//gecko_printf("IRQ: OHCI1\n");
@@ -280,8 +296,10 @@ void IrqHandler(ThreadContext* context)
 		clear32(HW_ARMIRQMASK, IRQ_GPIO1);
 		//MIOS Executes something here. is it like a reset?
 #else
+		clear32(HW_ARMIRQMASK, IRQF_GPIO1);
 		write32(HW_GPIO1INTFLAG, 0xFFFFFF); // shut it up
 		write32(HW_ARMIRQFLAG, IRQF_GPIO1);
+		EnqueueEventHandler(IRQ_GPIO1);
 #endif
 	}
 
@@ -311,7 +329,16 @@ void IrqHandler(ThreadContext* context)
 	if (flags & IRQF_RESET)
 	{
 		//gecko_printf("IRQ: RESET\n");
+		clear32(HW_ARMIRQMASK, IRQF_RESET);
 		write32(HW_ARMIRQFLAG, IRQF_RESET);
+		EnqueueEventHandler(IRQ_RESET);
+	}
+	if (flags & IRQF_DI)
+	{
+		//gecko_printf("IRQ: DI\n");
+		clear32(HW_ARMIRQMASK, IRQF_DI);
+		write32(HW_ARMIRQFLAG, IRQF_DI);
+		EnqueueEventHandler(IRQ_DI);
 	}
 	if (flags & IRQF_IPC)
 	{
@@ -337,7 +364,17 @@ void IrqHandler(ThreadContext* context)
 		//gecko_printf("IRQ: SDHC\n");
 		clear32(HW_ARMIRQMASK, IRQF_SDHC);
 		write32(HW_ARMIRQFLAG, IRQF_SDHC);
-		sdhc_irq();
+		if (eventHandlers[IRQ_SDHC].Queue != NULL)
+			EnqueueEventHandler(IRQ_SDHC);
+		else
+			sdhc_irq();
+	}
+	if (flags & IRQF_WIFI)
+	{
+		//gecko_printf("IRQ: WIFI\n");
+		clear32(HW_ARMIRQMASK, IRQF_WIFI);
+		write32(HW_ARMIRQFLAG, IRQF_WIFI);
+		EnqueueEventHandler(IRQ_WIFI);
 	}
 #endif
 

@@ -18,9 +18,16 @@
 #include "armboot_bin.h"
 #include "loadkernel_bin.h"
 
-#define IOCTL_STM_LEDFLASH 0x6001
-#define IOCTL_STM_LEDMODE  0x6002
-#define IOCTL_STM_READVER  0x7001
+#define IOCTL_STM_LEDFLASH      0x6001
+#define IOCTL_STM_LEDMODE       0x6002
+#define IOCTL_STM_READVER       0x7001
+
+#define IOCTL_DI_INQUIRY        0x12
+#define IOCTL_DI_GETCOVERSTATUS 0x88
+
+#define IOCTL_SDI_RESETCARD     0x04
+#define IOCTL_SDI_GETSTATUS     0x0B
+#define IOCTL_SDI_GETOCR        0x0C
 
 static void* xfb = NULL;
 static GXRModeObj* vmode = NULL;
@@ -44,9 +51,9 @@ static s32 stm_ioctl_u32(s32 fd, u32 ioctl, u32 inVal, u32* outVal)
 	return ret;
 }
 
-static void run_stm_and_oh1_tests(void)
+static void run_starstruck_hardware_tests(void)
 {
-	printf("\n=== StarStruck STM + OH1 Hardware Test ===\n");
+	printf("\n=== StarStruck STM + DI + SDI + OH1 Hardware Test ===\n");
 
 	// Stage 1: Open /dev/stm/immediate & check version + blue slot LED
 	s32 stmFd = -1;
@@ -57,7 +64,7 @@ static void run_stm_and_oh1_tests(void)
 			break;
 		usleep(100000);
 	}
-	printf("[1/3] IOS_Open(\"/dev/stm/immediate\") -> %d\n", stmFd);
+	printf("[1/5] IOS_Open(\"/dev/stm/immediate\") -> %d\n", stmFd);
 	if (stmFd >= 0)
 	{
 		u32 ver = 0;
@@ -77,10 +84,72 @@ static void run_stm_and_oh1_tests(void)
 	// Stage 2: Register libogc STM EventHook (physical Power / Reset buttons!)
 	s32 stmInit = __STM_Init();
 	STM_RegisterEventHandler(on_stm_event);
-	printf("[2/3] __STM_Init() -> %d (tap Wii Reset/Power to test EventHook!)\n", stmInit);
+	printf("[2/5] __STM_Init() -> %d (tap Wii Reset/Power to test EventHook!)\n", stmInit);
 
-	// Stage 3: Start WPAD under StarStruck OH1 and control STM live with Wiimote
-	printf("[3/3] Starting WPAD_Init() under StarStruck OH1...\n");
+	// Stage 3: Probe /dev/di (Disc Interface)
+	s32 diFd = IOS_Open("/dev/di", 0);
+	printf("[3/5] IOS_Open(\"/dev/di\") -> %d\n", diFd);
+	if (diFd >= 0)
+	{
+		u32 diIn[8] ATTRIBUTE_ALIGN(32) = { 0 };
+		u32 diOut[8] ATTRIBUTE_ALIGN(32) = { 0 };
+
+		diIn[0] = (IOCTL_DI_GETCOVERSTATUS << 24);
+		DCFlushRange(diIn, sizeof(diIn));
+		DCFlushRange(diOut, sizeof(diOut));
+		s32 covRet = IOS_Ioctl(diFd, IOCTL_DI_GETCOVERSTATUS, diIn, sizeof(diIn), diOut, sizeof(diOut));
+		DCInvalidateRange(diOut, sizeof(diOut));
+		printf("      DI GETCOVERSTATUS -> ret=%d status=0x%X (%s)\n", covRet, diOut[0],
+		       diOut[0] == 2 ? "CLOSED" : (diOut[0] == 1 ? "OPEN" : "UNKNOWN"));
+
+		memset(diIn, 0, sizeof(diIn));
+		memset(diOut, 0, sizeof(diOut));
+		diIn[0] = (IOCTL_DI_INQUIRY << 24);
+		DCFlushRange(diIn, sizeof(diIn));
+		DCFlushRange(diOut, sizeof(diOut));
+		s32 inqRet = IOS_Ioctl(diFd, IOCTL_DI_INQUIRY, diIn, sizeof(diIn), diOut, sizeof(diOut));
+		DCInvalidateRange(diOut, sizeof(diOut));
+		printf("      DI INQUIRY -> ret=%d rev=0x%04X dev=0x%04X date=0x%08X\n",
+		       inqRet, (diOut[0] >> 16) & 0xFFFF, diOut[0] & 0xFFFF, diOut[1]);
+
+		IOS_Close(diFd);
+	}
+
+	// Stage 4: Probe /dev/sdio/slot0 (SD Host Controller)
+	s32 sdiFd = IOS_Open("/dev/sdio/slot0", 0);
+	printf("[4/5] IOS_Open(\"/dev/sdio/slot0\") -> %d\n", sdiFd);
+	if (sdiFd >= 0)
+	{
+		u32 sdiOut[8] ATTRIBUTE_ALIGN(32) = { 0 };
+		DCFlushRange(sdiOut, sizeof(sdiOut));
+		s32 stRet = IOS_Ioctl(sdiFd, IOCTL_SDI_GETSTATUS, NULL, 0, sdiOut, sizeof(u32));
+		DCInvalidateRange(sdiOut, sizeof(u32));
+		u32 st = sdiOut[0];
+		printf("      SDI GETSTATUS -> ret=%d status=0x%08X (%s%s)\n", stRet, st,
+		       (st & 1) ? "INSERTED" : "NO_CARD", (st & 4) ? ", LOCKED" : "");
+
+		if (stRet == 0 && (st & 1))
+		{
+			sdiOut[0] = 0;
+			DCFlushRange(sdiOut, sizeof(u32));
+			s32 rstRet = IOS_Ioctl(sdiFd, IOCTL_SDI_RESETCARD, NULL, 0, sdiOut, sizeof(u32));
+			DCInvalidateRange(sdiOut, sizeof(u32));
+			u32 rca = sdiOut[0];
+
+			sdiOut[0] = 0;
+			DCFlushRange(sdiOut, sizeof(u32));
+			s32 ocrRet = IOS_Ioctl(sdiFd, IOCTL_SDI_GETOCR, NULL, 0, sdiOut, sizeof(u32));
+			DCInvalidateRange(sdiOut, sizeof(u32));
+			u32 ocr = sdiOut[0];
+
+			printf("      SDI RESETCARD -> ret=%d rca=0x%08X | GETOCR -> ret=%d ocr=0x%08X\n",
+			       rstRet, rca, ocrRet, ocr);
+		}
+		IOS_Close(sdiFd);
+	}
+
+	// Stage 5: Start WPAD under StarStruck OH1 and control STM live with Wiimote
+	printf("[5/5] Starting WPAD_Init() under StarStruck OH1...\n");
 	printf("      Wiimote Controls:\n");
 	printf("        [1] LED Bright   [2] LED Dim   [+] LED Flash   [-] LED Off\n");
 	printf("        [B] Toggle Rumble              [HOME] Hot Reset Wii\n\n");
@@ -174,8 +243,8 @@ int main(int argc, char** argv)
 	WPAD_Init();
 	PAD_Init();
 
-	printf("StarStruck STM + OH1 Loader\n");
-	printf("---------------------------\n");
+	printf("StarStruck STM + DI + SDI + OH1 Loader\n");
+	printf("--------------------------------------\n");
 	if (read32(0x0d800064) != 0xFFFFFFFF)
 	{
 		printf("ERROR: AHB Access Disabled (enable <ahb_access/> in meta.xml)\n");
@@ -184,7 +253,7 @@ int main(int argc, char** argv)
 	}
 
 	printf("AHB Access: ENABLED\n");
-	printf("Press [A] on Wiimote to boot StarStruck (STM + OH1 + FS + ES)\n");
+	printf("Press [A] on Wiimote to boot StarStruck (FS + ES + OH1 + STM + DI + SDI)\n");
 	printf("Press [HOME] to return to Homebrew Channel\n\n");
 	write16(0x0d8b420a, 0);
 
@@ -275,7 +344,7 @@ int main(int argc, char** argv)
 
 			if (booted)
 			{
-				run_stm_and_oh1_tests();
+				run_starstruck_hardware_tests();
 				while (1)
 					VIDEO_WaitVSync();
 			}

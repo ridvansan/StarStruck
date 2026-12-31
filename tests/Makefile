@@ -18,8 +18,10 @@ CURVE  := $(CRYPTO)/ellipticCurve
 ES     := $(ROOT)/modules/es/source
 OH1    := $(ROOT)/modules/oh1/source
 STM    := $(ROOT)/modules/stm/source
+DI     := $(ROOT)/modules/di/source
+SDI    := $(ROOT)/modules/sdi/source
 
-TESTS := bigint ecdsa rsa sha iosc hardware es_syscalls launch_module es oh1 stm
+TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh1 stm di sdi
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -38,6 +40,8 @@ sha_SOURCES    := crypto/sha_test.c runtime/software_engines.c runtime/test_heap
 hardware_SOURCES := kernel/hardware_test.c runtime/mock_kernel.c \
                     $(addprefix $(KERNEL)/,core/gpio.c memory/memory.c peripherals/discInterface.c utils/utils.c)
 hardware_CFLAGS  := -Wl,--allow-multiple-definition
+
+irq_SOURCES := kernel/irq_test.c runtime/mock_kernel.c $(KERNEL)/interrupt/irq.c
 
 es_syscalls_SOURCES := kernel/es_syscalls_test.c runtime/mock_kernel.c \
                        $(addprefix $(KERNEL)/,memory/ahb.c messaging/resourceManager.c scheduler/threads.c)
@@ -59,8 +63,14 @@ oh1_CFLAGS  := -iquote $(OH1)
 stm_SOURCES := stm/stm_test.c $(STM)/stm.c $(STM)/hardware.c $(ROOT)/core/source/ios/printk.c
 stm_CFLAGS  := -iquote $(STM) -DSTM_TEST_BUILD
 
+di_SOURCES := di/di_test.c $(DI)/di.c $(DI)/hardware.c $(ROOT)/core/source/ios/printk.c
+di_CFLAGS  := -iquote $(DI) -DDI_TEST_BUILD
+
+sdi_SOURCES := sdi/sdi_test.c $(SDI)/sdi.c $(SDI)/hardware.c $(ROOT)/core/source/ios/printk.c
+sdi_CFLAGS  := -iquote $(SDI) -DSDI_TEST_BUILD
+
 TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
-HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm $(ES) $(OH1) $(STM) $(KERNEL) $(ROOT)/core/include -name '*.h')
+HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm di sdi $(ES) $(OH1) $(STM) $(DI) $(SDI) $(KERNEL) $(ROOT)/core/include -name '*.h')
 
 # These are split into parts, so that make -j can run them at the same time
 ES_TESTS  := $(addprefix es_,$(es_PARTS))

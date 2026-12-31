@@ -30,8 +30,9 @@ Copyright (C) 2008, 2009	Sven Peter <svenpeter@gmail.com>
 #define IRQF_DI      ((u32)(1 << IRQ_DI))
 #define IRQF_IPC     ((u32)(1 << IRQ_IPC))
 
-#define IRQF_ALL \
-	(IRQF_TIMER | IRQF_NAND | IRQF_GPIO1B | IRQF_GPIO1 | IRQF_RESET | IRQF_IPC | IRQF_AES | IRQF_SHA1 | IRQF_SDHC)
+#define IRQF_ALL                                                                                    \
+	(IRQF_TIMER | IRQF_NAND | IRQF_AES | IRQF_SHA1 | IRQF_EHCI | IRQF_OHCI0 | IRQF_OHCI1 |          \
+	 IRQF_SDHC | IRQF_WIFI | IRQF_GPIO1B | IRQF_GPIO1 | IRQF_RESET | IRQF_DI | IRQF_IPC)
 
 #define CPSR_IRQDIS 0x80
 #define CPSR_FIQDIS 0x40

@@ -15,7 +15,8 @@ typedef enum
 {
 	AHB_STARLET = 0, //or MEM2 or some controller or bus or ??
 	AHB_1 = 1,       //ppc or something else???
-	AHB_UNKN2 = 2,   //Unknown
+	AHB_UNKN2 = 2,   //DI
+	AHB_DI = 2,
 	AHB_NAND = 3,
 	AHB_AES = 4,
 	AHB_SHA1 = 5,

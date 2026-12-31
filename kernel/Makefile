@@ -24,7 +24,7 @@ BUILD			:= build
 SOURCES			:= $(shell find source -type d 2>/dev/null)
 INCLUDES		:= source
 DATA			:=
-MODULES			:= fs es oh1 stm
+MODULES			:= fs es oh1 stm di sdi
 
 #---------------------------------------------------------------------------------
 # options for code generation

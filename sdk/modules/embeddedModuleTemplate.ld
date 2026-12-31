@@ -10,14 +10,14 @@ SECTIONS
 {
 	.__ModuleName__ __VIRTADDR__ : AT(__PHYSADDR__) ALIGN(4) 
     {
-		KEEP (*__ModuleName___module.bin.o(.rodata.*module_bin));
+		KEEP (*__ModuleName___module.bin.o(.rodata.__ModuleName___module_bin));
 		*(.rodata.__ModuleName___module_bin);
         . = ALIGN(0x1000);
     } :__ModuleName___ro
 
     .__ModuleName__.data : AT(LOADADDR(.__ModuleName__) + SIZEOF(.__ModuleName__)) ALIGN(0x1000)
     {
-		KEEP (*__ModuleName___moduleData.bin.o(.rodata.*moduleData_bin));
+		KEEP (*__ModuleName___moduleData.bin.o(.rodata.__ModuleName___moduleData_bin));
 		*(.rodata.__ModuleName___moduleData_bin);
         . = ALIGN(0x1000);
     } :__ModuleName___data
