@@ -89,19 +89,31 @@ void EhciMockWrite32(u32 reg, u32 val)
 	WriteRegOff(off, val);
 }
 
-// Execute any active QH linked off AsyncHeadQh
+// Execute any active QH on either the Periodic Schedule (when CMD_PSE is set) or the Async Schedule
 static void SimulateEhciAsyncSchedule(void)
 {
-	u32 headAddr = ReadRegOff(0x28);
-	if (headAddr == 0)
-		return;
-
-	EhciQh* head = (EhciQh*)headAddr;
-	u32 nextLink = EhciSwap32(head->HorizontalLink) & ~0x1FU;
-	if (nextLink == headAddr || nextLink == 0)
-		return;
-
-	EhciQh* work = (EhciQh*)nextLink;
+	EhciQh* work = NULL;
+	if ((ReadRegOff(0x10) & EHCI_CMD_PSE) != 0)
+	{
+		u32* periodic = (u32*)ReadRegOff(0x24);
+		if (periodic != NULL)
+		{
+			u32 first = EhciSwap32(periodic[0]);
+			if ((first & EHCI_LINK_TERMINATE) == 0)
+				work = (EhciQh*)(first & ~0x1FU);
+		}
+	}
+	if (work == NULL)
+	{
+		u32 headAddr = ReadRegOff(0x28);
+		if (headAddr == 0)
+			return;
+		EhciQh* head = (EhciQh*)headAddr;
+		u32 nextLink = EhciSwap32(head->HorizontalLink) & ~0x1FU;
+		if (nextLink == headAddr || nextLink == 0)
+			return;
+		work = (EhciQh*)nextLink;
+	}
 	u32 epChar = EhciSwap32(work->EpChar);
 	u8 epNum = (u8)((epChar >> 8) & 0x0FU);
 	u32 qtdAddr = EhciSwap32(work->Overlay.NextQtd);
@@ -413,6 +425,14 @@ static void TestControlBulkStallAndHotUnplug(void)
 	IoctlvMessageData bulkIn[3] = { { &bulkEpIn, 1 }, { &bulkLen, 2 }, { rxBuf, 32 } };
 	CHECK_EQUAL(SendIoctlv(fd, EHCI_IOCTL_BLKMSG, 2, 1, bulkIn), 32);
 	CHECK_BYTES(rxBuf, txBuf, 32);
+
+	// Periodic Schedule Interrupt IN transfer (uses CMD_PSE + PeriodicListBase + IntrQh)
+	u8 intrBuf[32] ALIGNED(32);
+	memset(intrBuf, 0, sizeof(intrBuf));
+	IoctlvMessageData intrIn[3] = { { &bulkEpIn, 1 }, { &bulkLen, 2 }, { intrBuf, 32 } };
+	CHECK_EQUAL(SendIoctlv(fd, EHCI_IOCTL_INTRMSG, 2, 1, intrIn), 32);
+	CHECK_BYTES(intrBuf, txBuf, 32);
+	CHECK((ReadRegOff(0x10) & EHCI_CMD_PSE) == 0); // PSE cleanly disabled after transfer
 
 	// STALL handling
 	MockForceStall = true;

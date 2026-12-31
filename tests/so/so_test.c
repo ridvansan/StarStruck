@@ -271,11 +271,106 @@ static void TestIpv4ParsingInterfaceOptsAndDns(void)
 	CHECK_EQUAL((u32)SendIoctl(IOCTL_SO_GETHOSTID, NULL, 0, NULL, 0), 0x0A000005U);
 }
 
+static void TestEthernetArpAndIpv4UdpIngress(void)
+{
+	ResetEnv();
+	State.HostId = 0xC0A80164U; // 192.168.1.100
+
+	// 1. ARP Request for 192.168.1.100 -> SO generates 42-byte Ethernet ARP Reply with Wii MAC
+	u8 arpReq[42];
+	memset(arpReq, 0, sizeof(arpReq));
+	memset(arpReq, 0xFF, 6);
+	arpReq[6] = 0xAA;
+	arpReq[11] = 0xBB;
+	arpReq[12] = 0x08;
+	arpReq[13] = 0x06;
+	arpReq[15] = 0x01;
+	arpReq[16] = 0x08;
+	arpReq[18] = 6;
+	arpReq[19] = 4;
+	arpReq[21] = 1; // ARP Request
+	arpReq[22] = 0xAA;
+	arpReq[27] = 0xBB;
+	arpReq[38] = 192;
+	arpReq[39] = 168;
+	arpReq[40] = 1;
+	arpReq[41] = 100;
+
+	u8 arpReply[64];
+	memset(arpReply, 0, sizeof(arpReply));
+	IoctlvMessageData arpVecs[2] = { { arpReq, sizeof(arpReq) }, { arpReply, sizeof(arpReply) } };
+	CHECK_EQUAL(SendIoctlv(IOCTLV_SO_INJECT_RX_FRAME, 1, 1, arpVecs), 42);
+	CHECK_EQUAL(arpReply[21], 2U); // ARP Reply
+	CHECK_EQUAL(arpReply[22], 0x00U);
+	CHECK_EQUAL(arpReply[24], 0xABU); // Wii OUI MAC
+
+	// 2. Ethernet + IPv4 (valid RFC 791 checksum) + UDP frame delivered straight to bound UDP socket!
+	u32 dgramArgs[3] = { SO_AF_INET, SO_SOCK_DGRAM, 0 };
+	s32 udpSock = SendIoctl(IOCTL_SO_SOCKET, dgramArgs, sizeof(dgramArgs), NULL, 0);
+	u8 bindBuf[16];
+	SoSockAddrIn baddr = { sizeof(SoSockAddrIn), SO_AF_INET, 9000, State.HostId };
+	u32 hasAddr = 1;
+	memcpy(bindBuf, &udpSock, 4);
+	memcpy(bindBuf + 4, &hasAddr, 4);
+	memcpy(bindBuf + 8, &baddr, sizeof(baddr));
+	CHECK_EQUAL(SendIoctl(IOCTL_SO_BIND, bindBuf, sizeof(bindBuf), NULL, 0), SO_OK);
+
+	const char payload[] = "WIILAN";
+	u8 ethUdp[14 + 20 + 8 + 6];
+	memset(ethUdp, 0, sizeof(ethUdp));
+	ethUdp[12] = 0x08;
+	ethUdp[13] = 0x00;
+	u8* ip = ethUdp + 14;
+	ip[0] = 0x45;
+	ip[3] = 20 + 8 + 6;
+	ip[8] = 64;
+	ip[9] = 17; // UDP
+	ip[12] = 192;
+	ip[13] = 168;
+	ip[14] = 1;
+	ip[15] = 1;
+	ip[16] = 192;
+	ip[17] = 168;
+	ip[18] = 1;
+	ip[19] = 100;
+	// Compute IPv4 header checksum
+	u32 sum = 0;
+	for (u32 i = 0; i < 20; i += 2)
+		sum += ((u32)ip[i] << 8) | ip[i + 1];
+	while (sum >> 16)
+		sum = (sum & 0xFFFFU) + (sum >> 16);
+	u16 csum = (u16)(~sum & 0xFFFFU);
+	ip[10] = (u8)(csum >> 8);
+	ip[11] = (u8)(csum & 0xFF);
+
+	u8* udp = ip + 20;
+	udp[0] = 0x10;
+	udp[1] = 0x01; // src port 4097
+	udp[2] = (u8)(9000 >> 8);
+	udp[3] = (u8)(9000 & 0xFF);
+	udp[5] = 8 + 6;
+	memcpy(udp + 8, payload, 6);
+
+	IoctlvMessageData ethVec[1] = { { ethUdp, sizeof(ethUdp) } };
+	CHECK_EQUAL(SendIoctlv(IOCTLV_SO_INJECT_RX_FRAME, 1, 0, ethVec), 6);
+
+	char outBuf[16];
+	SoSockAddrIn fromAddr;
+	memset(outBuf, 0, sizeof(outBuf));
+	u32 recvParams[2] = { (u32)udpSock, 0 };
+	IoctlvMessageData recvVecs[3] = { { recvParams, sizeof(recvParams) }, { outBuf, sizeof(outBuf) }, { &fromAddr, sizeof(fromAddr) } };
+	CHECK_EQUAL(SendIoctlv(IOCTLV_SO_RECVFROM, 1, 2, recvVecs), 6);
+	CHECK_BYTES(outBuf, payload, 6);
+	CHECK_EQUAL(fromAddr.Addr, 0xC0A80101U);
+	CHECK_EQUAL(fromAddr.Port, 4097U);
+}
+
 int main(void)
 {
 	TestStartupHostIdFcntlAndSockOpt();
 	TestTcpLoopbackAcceptSendRecvPollShutdown();
 	TestUdpLoopbackSendRecv();
 	TestIpv4ParsingInterfaceOptsAndDns();
+	TestEthernetArpAndIpv4UdpIngress();
 	return TestFinish("so");
 }

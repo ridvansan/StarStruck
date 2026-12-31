@@ -63,4 +63,6 @@
 
 #define TLS_HS_CLIENT_HELLO          0x01U
 #define TLS_HS_SERVER_HELLO          0x02U
+#define TLS_HS_CERTIFICATE           0x0BU
+#define TLS_HS_CLIENT_KEY_EXCHANGE   0x10U
 #define TLS_CIPHER_RSA_AES128_SHA    0x002FU

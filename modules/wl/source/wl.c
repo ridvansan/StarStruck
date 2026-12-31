@@ -212,11 +212,15 @@ s32 WlInit(WlState* state, void** queueBuf, u32 queueLen, void** irqQueueBuf, u3
 	state->IrqQueueId = ret;
 
 	OSRegisterEventHandler(IRQ_WIFI, state->IrqQueueId, WL_MSG_IRQ);
-	WlHardwareInit(state);
 
+	// Register /dev/wl0 before probing BCM4318 hardware so IPC never blocks if SDIO1 is slow
 	ret = OSRegisterResourceManager(WL_DEVICE_PATH, state->QueueId);
 	if (ret < 0)
 		return ret;
+
+#ifdef WL_TEST_BUILD
+	WlHardwareInit(state);
+#endif
 
 	return IPC_SUCCESS;
 }

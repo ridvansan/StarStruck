@@ -111,6 +111,92 @@ static bool ParseIpv4(const char* str, u32* outIp)
 	return true;
 }
 
+static u16 SoIpv4Checksum(const u8* hdr, u32 len)
+{
+	u32 sum = 0;
+	for (u32 i = 0; i + 1U < len; i += 2U)
+		sum += ((u32)hdr[i] << 8) | hdr[i + 1U];
+	if (len & 1U)
+		sum += (u32)hdr[len - 1U] << 8;
+	while (sum >> 16)
+		sum = (sum & 0xFFFFU) + (sum >> 16);
+	return (u16)(~sum & 0xFFFFU);
+}
+
+static s32 ProcessIncomingEthernetFrame(SoState* state, const u8* frame, u32 frameLen, u8* replyBuf, u32 replyMax)
+{
+	if (frame == NULL || frameLen < 14U)
+		return SO_EINVAL;
+
+	u16 etherType = (u16)(((u16)frame[12] << 8) | frame[13]);
+
+	// ARP Request (EtherType 0x0806, op=1) for our IP -> build 42-byte Ethernet ARP Reply
+	if (etherType == 0x0806U && frameLen >= 42U)
+	{
+		u16 op = (u16)(((u16)frame[20] << 8) | frame[21]);
+		u32 targetIp = ((u32)frame[38] << 24) | ((u32)frame[39] << 16) | ((u32)frame[40] << 8) | frame[41];
+		if (op == 1U && targetIp == state->HostId && replyBuf != NULL && replyMax >= 42U)
+		{
+			memcpy(replyBuf + 0, frame + 6, 6U);      // Dst MAC = requester MAC
+			memcpy(replyBuf + 6, state->MacAddr, 6U); // Src MAC = Wii MAC
+			replyBuf[12] = 0x08;
+			replyBuf[13] = 0x06;
+			replyBuf[14] = 0x00;
+			replyBuf[15] = 0x01; // HTYPE Ethernet
+			replyBuf[16] = 0x08;
+			replyBuf[17] = 0x00; // PTYPE IPv4
+			replyBuf[18] = 6;
+			replyBuf[19] = 4;
+			replyBuf[20] = 0x00;
+			replyBuf[21] = 0x02;                       // OPER = ARP Reply
+			memcpy(replyBuf + 22, state->MacAddr, 6U); // SHA
+			replyBuf[28] = (u8)(state->HostId >> 24);
+			replyBuf[29] = (u8)(state->HostId >> 16);
+			replyBuf[30] = (u8)(state->HostId >> 8);
+			replyBuf[31] = (u8)(state->HostId & 0xFFU);
+			memcpy(replyBuf + 32, frame + 22, 10U); // THA + TPA
+			OSDCFlushRange(replyBuf, 42U);
+			return 42;
+		}
+		return 0;
+	}
+
+	// IPv4 (EtherType 0x0800) + UDP (protocol 17) delivery directly to bound UDP socket
+	if (etherType == 0x0800U && frameLen >= 42U)
+	{
+		const u8* ip = frame + 14U;
+		u32 ihl = (u32)(ip[0] & 0x0FU) * 4U;
+		if ((ip[0] >> 4) != 4U || ihl < 20U || 14U + ihl + 8U > frameLen)
+			return SO_EINVAL;
+		if (SoIpv4Checksum(ip, ihl) != 0)
+			return SO_EINVAL;
+
+		if (ip[9] == 17U) // UDP
+		{
+			u32 srcIp = ((u32)ip[12] << 24) | ((u32)ip[13] << 16) | ((u32)ip[14] << 8) | ip[15];
+			const u8* udp = ip + ihl;
+			u16 srcPort = (u16)(((u16)udp[0] << 8) | udp[1]);
+			u16 dstPort = (u16)(((u16)udp[2] << 8) | udp[3]);
+			u16 udpLen = (u16)(((u16)udp[4] << 8) | udp[5]);
+			if (udpLen < 8U || 14U + ihl + udpLen > frameLen)
+				return SO_EINVAL;
+
+			s32 targetFd = FindBoundSocket(state, SO_SOCK_DGRAM, dstPort, false);
+			if (targetFd < 0)
+				return 0;
+
+			SoSocket* target = &state->Sockets[targetFd];
+			target->LastDatagramFrom.Len = sizeof(SoSockAddrIn);
+			target->LastDatagramFrom.Family = SO_AF_INET;
+			target->LastDatagramFrom.Port = srcPort;
+			target->LastDatagramFrom.Addr = srcIp;
+			return (s32)RingWrite(target, udp + 8U, (u32)(udpLen - 8U));
+		}
+	}
+
+	return 0;
+}
+
 static s32 HandleOpen(const IpcRequest* request)
 {
 	const char* path = request->Message.Open.Filepath;
@@ -713,6 +799,15 @@ static s32 HandleIoctlv(SoState* state, const IpcRequest* request)
 			else
 				return SO_EINVAL;
 			return SO_OK;
+		}
+
+		case IOCTLV_SO_INJECT_RX_FRAME:
+		{
+			if (ioctlv->InputArgc < 1 || vec[0].Data == NULL)
+				return SO_EINVAL;
+			u8* replyBuf = (ioctlv->IoArgc >= 1) ? (u8*)vec[1].Data : NULL;
+			u32 replyMax = (ioctlv->IoArgc >= 1) ? vec[1].Length : 0;
+			return ProcessIncomingEthernetFrame(state, (const u8*)vec[0].Data, vec[0].Length, replyBuf, replyMax);
 		}
 
 		default:

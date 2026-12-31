@@ -30,7 +30,7 @@ WL     := $(ROOT)/modules/wl/source
 WD     := $(ROOT)/modules/wd/source
 USBETH := $(ROOT)/modules/usbeth/source
 
-TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh0 oh1 ehci usbv5 stm di sdi ncd kd so ssl wl wd usbeth
+TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh0 oh1 ehci usbv5 stm di sdi ncd kd so ssl wl wd usbeth integration
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -112,8 +112,13 @@ wd_CFLAGS  := -iquote $(WD) -DWD_TEST_BUILD
 usbeth_SOURCES := usbeth/usbeth_test.c $(USBETH)/usbeth.c $(ROOT)/core/source/ios/printk.c
 usbeth_CFLAGS  := -iquote $(USBETH) -DUSBETH_TEST_BUILD
 
+integration_SOURCES := integration/integration_test.c $(SO)/so.c $(SSL)/ssl.c $(EHCI)/ehci.c $(EHCI)/hardware.c \
+                       $(USBV5)/usbv5.c $(WL)/wl.c $(WL)/hardware.c $(WD)/wd.c $(ROOT)/core/source/ios/printk.c
+integration_CFLAGS  := -iquote $(SO) -iquote $(SSL) -iquote $(EHCI) -iquote $(USBV5) -iquote $(WL) -iquote $(WD) \
+                       -DSO_TEST_BUILD -DSSL_TEST_BUILD -DEHCI_TEST_BUILD -DUSBV5_TEST_BUILD -DWL_TEST_BUILD -DWD_TEST_BUILD
+
 TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
-HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm di sdi ncd kd ehci usbv5 so ssl wl wd usbeth $(ES) $(OH1) $(STM) $(DI) $(SDI) $(NCD) $(KD) $(EHCI) $(USBV5) $(SO) $(SSL) $(WL) $(WD) $(USBETH) $(KERNEL) $(ROOT)/core/include -name '*.h')
+HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm di sdi ncd kd ehci usbv5 so ssl wl wd usbeth integration $(ES) $(OH1) $(STM) $(DI) $(SDI) $(NCD) $(KD) $(EHCI) $(USBV5) $(SO) $(SSL) $(WL) $(WD) $(USBETH) $(KERNEL) $(ROOT)/core/include -name '*.h')
 
 # These are split into parts, so that make -j can run them at the same time
 ES_TESTS  := $(addprefix es_,$(es_PARTS))

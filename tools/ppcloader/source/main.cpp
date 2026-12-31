@@ -35,6 +35,43 @@
 #define IOCTL_KD_GET_UTC_TIME     0x14
 #define IOCTL_SO_GETHOSTID        0x10
 
+#define STARSTRUCK_LOG_UNCACHED   0xD35D0000U
+#define STARSTRUCK_LOG_MAGIC      0x53544C47U
+#define STARSTRUCK_LOG_CAP        (0x4000U - 16U)
+
+typedef struct
+{
+	vu32 Magic;
+	vu32 WritePos;
+	vu32 ReadPos;
+	vu32 TotalBytes;
+	char Data[STARSTRUCK_LOG_CAP];
+} StarStruckLogBuffer;
+
+static void dump_starstruck_kernel_log(u32 maxLines)
+{
+	StarStruckLogBuffer* log = (StarStruckLogBuffer*)STARSTRUCK_LOG_UNCACHED;
+	if (log->Magic != STARSTRUCK_LOG_MAGIC)
+		return;
+
+	u32 writePos = log->WritePos;
+	u32 readPos = log->ReadPos;
+	if (writePos >= STARSTRUCK_LOG_CAP || readPos >= STARSTRUCK_LOG_CAP || readPos == writePos)
+		return;
+
+	printf("--- Starlet Kernel Log (%u bytes) ---\n", log->TotalBytes);
+	u32 lines = 0;
+	while (readPos != writePos && lines < maxLines)
+	{
+		char ch = log->Data[readPos];
+		readPos = (readPos + 1U) % STARSTRUCK_LOG_CAP;
+		putchar(ch);
+		if (ch == '\n')
+			lines++;
+	}
+	log->ReadPos = readPos;
+}
+
 static void* xfb = NULL;
 static GXRModeObj* vmode = NULL;
 static volatile u32 g_lastStmEvent = 0;
@@ -242,12 +279,13 @@ static void run_starstruck_hardware_tests(void)
 	if (ethFd >= 0)
 		IOS_Close(ethFd);
 	printf("      WL chip=0x%04X | WD fd=%d | USBEth fd=%d\n", wlChip[1], wdFd, ethFd);
+	dump_starstruck_kernel_log(8);
 
 	// Stage 6: Start WPAD under StarStruck OH1 and control STM live with Wiimote
 	printf("[6/6] Starting WPAD_Init() under StarStruck OH1...\n");
 	printf("      Wiimote Controls:\n");
 	printf("        [1] LED Bright   [2] LED Dim   [+] LED Flash   [-] LED Off\n");
-	printf("        [B] Toggle Rumble              [HOME] Hot Reset Wii\n\n");
+	printf("        [A] Dump Kernel Log  [B] Rumble  [HOME] Hot Reset Wii\n\n");
 
 	WPAD_Init();
 	bool rumble = false;
@@ -298,6 +336,10 @@ static void run_starstruck_hardware_tests(void)
 			}
 		}
 
+		if (down & WPAD_BUTTON_A)
+		{
+			dump_starstruck_kernel_log(14);
+		}
 		if (down & WPAD_BUTTON_B)
 		{
 			rumble = !rumble;

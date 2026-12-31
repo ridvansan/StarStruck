@@ -211,6 +211,81 @@ s32 EhciBulkTransfer(EhciState* state, u8 devAddr, u8 endpoint, u16 maxPacket, v
 	return (s32)actual;
 }
 
+s32 EhciInterruptTransfer(EhciState* state, u8 devAddr, u8 endpoint, u16 maxPacket, void* data, u16 length)
+{
+	EhciQh* intrQh = state->IntrQh;
+	EhciQtd* qtd = &state->QtdPool[0];
+	bool isIn = (endpoint & USB_ENDPOINT_DIR_MASK) != 0;
+
+	if (data != NULL && length > 0)
+	{
+		if (isIn)
+			OSDCInvalidateRange(data, length);
+		else
+			OSDCFlushRange(data, length);
+	}
+
+	u32 qtdPhys = OSVirtualToPhysical((u32)qtd);
+	u32 qhPhys = OSVirtualToPhysical((u32)intrQh);
+
+	memset(qtd, 0, sizeof(*qtd));
+	qtd->NextQtd = EhciSwap32(EHCI_LINK_TERMINATE);
+	qtd->AltNextQtd = EhciSwap32(EHCI_LINK_TERMINATE);
+	qtd->Token = EhciSwap32(EHCI_QTD_IOC | EHCI_QTD_STS_ACTIVE | (isIn ? EHCI_QTD_PID_IN : EHCI_QTD_PID_OUT) |
+	                        EHCI_QTD_CERR(3) | EHCI_QTD_BYTES(length));
+	FillQtdBuffers(qtd, data, length);
+
+	memset(intrQh, 0, sizeof(*intrQh));
+	intrQh->HorizontalLink = EhciSwap32(EHCI_LINK_TERMINATE);
+	u32 epChar = ((u32)devAddr & 0x7FU) | (((u32)(endpoint & 0x0FU)) << 8) | (2U << 12) |
+	             (((u32)((maxPacket == 0 ? 64 : maxPacket) & 0x7FFU)) << 16);
+	intrQh->EpChar = EhciSwap32(epChar);
+	// S-mask = 0x01 (microframe 0 interrupt polling), Mult = 1
+	intrQh->EpCap = EhciSwap32((1U << 30) | 0x01U);
+	intrQh->Overlay.NextQtd = EhciSwap32(qtdPhys);
+	intrQh->Overlay.AltNextQtd = EhciSwap32(EHCI_LINK_TERMINATE);
+
+	// Link IntrQh into Periodic Frame List (every 8 frames) & enable Periodic Schedule (CMD_PSE)
+	u32* periodic = (u32*)EHCI_PERIODIC_BASE;
+	for (u32 i = 0; i < 1024; i += 8)
+		periodic[i] = EhciSwap32(qhPhys | EHCI_LINK_TYPE_QH);
+
+	EhciRegWrite(EHCI_REG_USBSTS, EHCI_STS_INT | EHCI_STS_ERR);
+	OSAhbFlushFrom(AHB_STARLET);
+	OSAhbFlushTo(AHB_EHCI);
+	EhciRegWrite(EHCI_REG_USBCMD, EhciRegRead(EHCI_REG_USBCMD) | EHCI_CMD_PSE);
+
+	OSClearAndEnableEvent(IRQ_EHCI);
+	void* msg = NULL;
+	s32 waitRet = OSReceiveMessage(state->IrqQueueId, &msg, 0);
+
+	// Disable Periodic Schedule and unlink IntrQh
+	EhciRegWrite(EHCI_REG_USBCMD, EhciRegRead(EHCI_REG_USBCMD) & ~EHCI_CMD_PSE);
+	for (u32 i = 0; i < 1024; i += 8)
+		periodic[i] = EhciSwap32(EHCI_LINK_TERMINATE);
+	OSAhbFlushFrom(AHB_EHCI);
+	OSAhbFlushTo(AHB_STARLET);
+
+	u32 sts = EhciRegRead(EHCI_REG_USBSTS);
+	EhciRegWrite(EHCI_REG_USBSTS, sts & (EHCI_STS_INT | EHCI_STS_ERR));
+
+	if (waitRet != IPC_SUCCESS)
+		return EHCI_ERR_IO;
+
+	u32 tok = EhciSwap32(qtd->Token);
+	if (tok & EHCI_QTD_STS_HALT)
+		return EHCI_ERR_STALL;
+	if (tok & (EHCI_QTD_STS_ACTIVE | EHCI_QTD_STS_ERR))
+		return EHCI_ERR_IO;
+
+	u32 remaining = (tok >> 16) & 0x7FFFU;
+	u32 actual = remaining <= length ? (u32)length - remaining : 0U;
+	if (isIn && data != NULL && length > 0)
+		OSDCInvalidateRange(data, length);
+
+	return (s32)actual;
+}
+
 static void DetachPortDevice(EhciState* state, u8 port)
 {
 	for (u32 i = 0; i < EHCI_MAX_DEVICES; i++)
@@ -381,6 +456,7 @@ s32 EhciHardwareInit(EhciState* state)
 	// Initialize sentinel Async Head QH (H=1, self-linked, inactive overlay)
 	state->AsyncHeadQh = (EhciQh*)EHCI_QH_POOL_BASE;
 	state->WorkQh = state->AsyncHeadQh + 1;
+	state->IntrQh = state->AsyncHeadQh + 2;
 	state->QtdPool = (EhciQtd*)EHCI_QTD_POOL_BASE;
 	state->SetupBuffer = (u8*)EHCI_SETUP_BUF_BASE;
 

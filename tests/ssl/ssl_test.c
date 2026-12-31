@@ -408,9 +408,62 @@ static void TestEncryptedTlsRecordLayerAndTamperReject(void)
 	CHECK(!State.Contexts[0].InUse);
 }
 
+static void TestX509CommonNameVerification(void)
+{
+	ResetEnv();
+	u32 outBuf[8] ALIGNED(32);
+	u32 optBuf[8] ALIGNED(32) = { SSL_VERIFY_COMMON_NAME };
+	char host[32] ALIGNED(32) = "shop.wii.com";
+
+	IoctlvMessageData newVecs[3] = { { outBuf, 32 }, { optBuf, 32 }, { host, sizeof(host) } };
+	CHECK_EQUAL(SendSslIoctlv(IOCTLV_SSL_NEW, 1, 2, newVecs), IPC_SUCCESS);
+	u32 ctxBuf[8] ALIGNED(32) = { outBuf[0] };
+
+	u32 sockBuf[8] ALIGNED(32) = { 4 };
+	IoctlvMessageData connVecs[3] = { { outBuf, 32 }, { ctxBuf, 32 }, { sockBuf, 32 } };
+	CHECK_EQUAL(SendSslIoctlv(IOCTLV_SSL_CONNECT, 1, 2, connVecs), IPC_SUCCESS);
+
+	// Helper layout: ServerHello (38 bytes body -> 42 total) + Certificate (0x0B) containing DER OID 2.5.4.3 + CN
+	const char* badCn = "evil.example";
+	memset(MockNextRecv, 0, sizeof(MockNextRecv));
+	MockNextRecv[0] = TLS_REC_HANDSHAKE;
+	MockNextRecv[1] = 0x03;
+	MockNextRecv[2] = 0x01;
+	MockNextRecv[5] = TLS_HS_SERVER_HELLO;
+	MockNextRecv[8] = 38;
+	memset(MockNextRecv + 11, 0xCC, 32);
+	u32 certOff = SSL_RECORD_HDR_LEN + 42;
+	MockNextRecv[certOff] = TLS_HS_CERTIFICATE;
+	MockNextRecv[certOff + 4] = 0x06;
+	MockNextRecv[certOff + 5] = 0x03;
+	MockNextRecv[certOff + 6] = 0x55;
+	MockNextRecv[certOff + 7] = 0x04;
+	MockNextRecv[certOff + 8] = 0x03;
+	MockNextRecv[certOff + 9] = 0x0C; // UTF8String
+	MockNextRecv[certOff + 10] = (u8)strlen(badCn);
+	memcpy(MockNextRecv + certOff + 11, badCn, strlen(badCn));
+	MockNextRecvLen = certOff + 11 + strlen(badCn);
+
+	// Mismatched CN must return SSL_ERR_VCOMMONNAME (-9)
+	IoctlvMessageData hsVecs[2] = { { outBuf, 32 }, { ctxBuf, 32 } };
+	CHECK_EQUAL(SendSslIoctlv(IOCTLV_SSL_HANDSHAKE, 1, 1, hsVecs), IPC_SUCCESS);
+	CHECK_EQUAL((s32)outBuf[0], SSL_ERR_VCOMMONNAME);
+
+	// Wildcard CN "*.wii.com" matches "shop.wii.com" and completes handshake (sending ChangeCipherSpec!)
+	const char* wildCn = "*.wii.com";
+	MockNextRecv[certOff + 10] = (u8)strlen(wildCn);
+	memcpy(MockNextRecv + certOff + 11, wildCn, strlen(wildCn));
+	MockNextRecvLen = certOff + 11 + strlen(wildCn);
+
+	CHECK_EQUAL(SendSslIoctlv(IOCTLV_SSL_HANDSHAKE, 1, 1, hsVecs), IPC_SUCCESS);
+	CHECK_EQUAL((s32)outBuf[0], SSL_OK);
+	CHECK_EQUAL(MockLastSent[0], TLS_REC_CHANGE_CIPHER_SPEC);
+}
+
 int main(void)
 {
 	TestContextLimitAndCertOptions();
 	TestEncryptedTlsRecordLayerAndTamperReject();
+	TestX509CommonNameVerification();
 	return TestFinish("ssl");
 }

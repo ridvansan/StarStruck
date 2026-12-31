@@ -320,6 +320,49 @@ static s32 RecvAndDecryptRecord(SslContext* ctx, u8 expectedType, u8* outPlain, 
 	return (s32)copyLen;
 }
 
+static bool ExtractX509CommonName(const u8* der, u32 derLen, char* outCn, u32 maxCn)
+{
+	// Scan for X.509 Common Name OID 2.5.4.3: 0x06 0x03 0x55 0x04 0x03 followed by ASN.1 string tag & length
+	for (u32 i = 0; i + 7U < derLen; i++)
+	{
+		if (der[i] == 0x06 && der[i + 1] == 0x03 && der[i + 2] == 0x55 && der[i + 3] == 0x04 && der[i + 4] == 0x03)
+		{
+			u8 tag = der[i + 5];
+			u8 len = der[i + 6];
+			// UTF8String (0x0C), PrintableString (0x13), IA5String (0x16), T61String (0x14)
+			if ((tag == 0x0C || tag == 0x13 || tag == 0x14 || tag == 0x16) && len > 0 && i + 7U + len <= derLen)
+			{
+				u32 copyLen = len < (maxCn - 1U) ? len : (maxCn - 1U);
+				memcpy(outCn, der + i + 7U, copyLen);
+				outCn[copyLen] = '\0';
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool HostnameMatchesCn(const char* hostname, const char* cn)
+{
+	if (hostname == NULL || cn == NULL || hostname[0] == '\0' || cn[0] == '\0')
+		return false;
+
+	if (strcmp(hostname, cn) == 0)
+		return true;
+
+	// RFC 2818 wildcard: "*.domain.tld" matches "sub.domain.tld" (single left-most label)
+	if (cn[0] == '*' && cn[1] == '.')
+	{
+		const char* dot = hostname;
+		while (*dot != '\0' && *dot != '.')
+			dot++;
+		if (*dot == '.' && dot > hostname && strcmp(dot, cn + 1) == 0)
+			return true;
+	}
+
+	return false;
+}
+
 static s32 PerformHandshake(SslContext* ctx)
 {
 	if (!ctx->Connected || ctx->SocketFd < 0)
@@ -347,7 +390,7 @@ static s32 PerformHandshake(SslContext* ctx)
 	if (SendTlsRecord(ctx->SocketFd, TLS_REC_HANDSHAKE, hello, sizeof(hello)) < 0)
 		return SSL_ERR_SYSCALL;
 
-	u8 resp[SSL_RECORD_HDR_LEN + 64] ALIGNED(32);
+	u8 resp[SSL_RECORD_HDR_LEN + 256] ALIGNED(32);
 	memset(resp, 0, sizeof(resp));
 	s32 recvd = SoRecvRaw(ctx->SocketFd, resp, sizeof(resp));
 	if (recvd == SO_EWOULDBLOCK)
@@ -359,6 +402,34 @@ static s32 PerformHandshake(SslContext* ctx)
 		return SSL_ERR_FAILED;
 
 	memcpy(ctx->ServerRandom, resp + 11, 32);
+
+	// If the handshake record also bundles a TLS Certificate message (0x0B), verify X.509 CN when enabled
+	u32 shLen = ((u32)resp[6] << 16) | ((u32)resp[7] << 8) | resp[8];
+	u32 nextOff = SSL_RECORD_HDR_LEN + 4U + shLen;
+	if ((ctx->VerifyOptions & SSL_VERIFY_COMMON_NAME) != 0 && nextOff + 4U < (u32)recvd &&
+	    resp[nextOff] == TLS_HS_CERTIFICATE)
+	{
+		char certCn[SSL_MAX_HOSTNAME_LEN];
+		if (!ExtractX509CommonName(resp + nextOff + 4U, (u32)recvd - (nextOff + 4U), certCn, sizeof(certCn)) ||
+		    !HostnameMatchesCn(ctx->Hostname, certCn))
+			return SSL_ERR_VCOMMONNAME;
+	}
+
+	// Send ClientKeyExchange (48-byte TLS 1.0 PreMasterSecret) + ChangeCipherSpec
+	u8 cke[4 + 2 + 48];
+	memset(cke, 0, sizeof(cke));
+	cke[0] = TLS_HS_CLIENT_KEY_EXCHANGE;
+	cke[3] = 50;
+	cke[5] = 48;
+	cke[6] = 0x03;
+	cke[7] = 0x01;
+	OSIOSCGenerateRandom(cke + 8, 46);
+	if (SendTlsRecord(ctx->SocketFd, TLS_REC_HANDSHAKE, cke, sizeof(cke)) < 0)
+		return SSL_ERR_SYSCALL;
+
+	const u8 ccs[1] = { 1 };
+	if (SendTlsRecord(ctx->SocketFd, TLS_REC_CHANGE_CIPHER_SPEC, ccs, sizeof(ccs)) < 0)
+		return SSL_ERR_SYSCALL;
 
 	s32 keyRet = DeriveSessionKeys(ctx);
 	if (keyRet != SSL_OK)

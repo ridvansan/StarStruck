@@ -257,7 +257,6 @@ static s32 HandleIoctlv(EhciState* state, const IpcRequest* request)
 		}
 
 		case EHCI_IOCTL_BLKMSG:
-		case EHCI_IOCTL_INTRMSG:
 		{
 			if (ioctlv->InputArgc != 2 || ioctlv->IoArgc != 1 || vec[0].Data == NULL || vec[1].Data == NULL)
 				return IPC_EINVAL;
@@ -266,6 +265,17 @@ static s32 HandleIoctlv(EhciState* state, const IpcRequest* request)
 			if (length > vec[2].Length)
 				return IPC_EINVAL;
 			return EhciBulkTransfer(state, dev->Address, endpoint, 512, vec[2].Data, length);
+		}
+
+		case EHCI_IOCTL_INTRMSG:
+		{
+			if (ioctlv->InputArgc != 2 || ioctlv->IoArgc != 1 || vec[0].Data == NULL || vec[1].Data == NULL)
+				return IPC_EINVAL;
+			u8 endpoint = *(const u8*)vec[0].Data;
+			u16 length = *(const u16*)vec[1].Data;
+			if (length > vec[2].Length)
+				return IPC_EINVAL;
+			return EhciInterruptTransfer(state, dev->Address, endpoint, 64, vec[2].Data, length);
 		}
 
 		default:
@@ -297,12 +307,12 @@ s32 EhciInit(EhciState* state, void** queueBuf, u32 queueLen, void** irqQueueBuf
 	if (ret < 0)
 		return ret;
 
-	EhciScanPorts(state);
-
+	// Register /dev/usb/ehc before scanning ports so slow/absent USB devices cannot stall boot
 	ret = OSRegisterResourceManager(EHCI_DEVICE_PATH, state->QueueId);
 	if (ret < 0)
 		return ret;
 
+	EhciScanPorts(state);
 	return IPC_SUCCESS;
 }
 

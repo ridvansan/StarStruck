@@ -12,6 +12,7 @@ Copyright (C) 2009		Andre Heider "dhewg" <dhewg@wiibrew.org>
 */
 #include "ios/processor.h"
 #include "ios/gecko.h"
+#include "ios/debuglog.h"
 #include "types.h"
 #include "vsprintf.h"
 #include "string.h"
@@ -185,8 +186,56 @@ static u32 gecko_sendbuffer_safe(const void* buffer, u32 size)
 }
 #endif
 
+void __attribute__((weak)) debuglog_flush(const void* addr, u32 size)
+{
+	(void)addr;
+	(void)size;
+}
+
+static void debuglog_init(void)
+{
+	StarStruckLogBuffer* log = (StarStruckLogBuffer*)STARSTRUCK_LOG_PHYS;
+	log->WritePos = 0;
+	log->ReadPos = 0;
+	log->TotalBytes = 0;
+	log->Magic = STARSTRUCK_LOG_MAGIC;
+	debuglog_flush(log, 32U);
+}
+
+static void debuglog_append(const char* buffer, u32 size)
+{
+	StarStruckLogBuffer* log = (StarStruckLogBuffer*)STARSTRUCK_LOG_PHYS;
+	if (log->Magic != STARSTRUCK_LOG_MAGIC)
+		return;
+
+	u32 startPos = log->WritePos;
+	if (startPos >= STARSTRUCK_LOG_CAP)
+		startPos = 0;
+
+	u32 pos = startPos;
+	for (u32 idx = 0; idx < size; idx++)
+	{
+		log->Data[pos] = buffer[idx];
+		pos++;
+		if (pos >= STARSTRUCK_LOG_CAP)
+			pos = 0;
+	}
+	log->WritePos = pos;
+	log->TotalBytes += size;
+	debuglog_flush(log, 32U);
+	if (pos >= startPos)
+		debuglog_flush(&log->Data[startPos], pos - startPos);
+	else
+	{
+		debuglog_flush(&log->Data[startPos], STARSTRUCK_LOG_CAP - startPos);
+		debuglog_flush(&log->Data[0], pos);
+	}
+}
+
 void gecko_init(void)
 {
+	debuglog_init();
+
 	write32(EXI0_CSR, 0);
 	write32(EXI1_CSR, 0);
 	write32(EXI2_CSR, 0);
@@ -216,9 +265,6 @@ u8 gecko_enable_console(const u8 enable)
 #ifndef NDEBUG
 u32 gecko_printf(const char* fmt, ...)
 {
-	if (!gecko_console_enabled)
-		return 0;
-
 	va_list args;
 	char buffer[256];
 	memset(buffer, 0, sizeof(buffer));
@@ -227,6 +273,12 @@ u32 gecko_printf(const char* fmt, ...)
 	va_start(args, fmt);
 	i = vsnprintf(buffer, sizeof(buffer), fmt, args);
 	va_end(args);
+
+	if (i > 0)
+		debuglog_append(buffer, (u32)i);
+
+	if (!gecko_console_enabled)
+		return (i > 0) ? (u32)i : 0;
 
 #ifdef GECKO_SAFE
 	return gecko_sendbuffer_safe(buffer, (u32)i);

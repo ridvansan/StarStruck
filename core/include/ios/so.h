@@ -40,6 +40,7 @@
 #define IOCTL_SO_CLEANUP          0x20U
 #define IOCTLV_SO_GETINTERFACEOPT 0x21U
 #define IOCTLV_SO_SETINTERFACEOPT 0x22U
+#define IOCTLV_SO_INJECT_RX_FRAME 0x30U // NIC -> SO Ethernet frame ingress (ARP/IPv4/UDP)
 
 // Interface option IDs (matching libogc network_wii.c)
 #define SO_IFOPT_IP               0x4003U

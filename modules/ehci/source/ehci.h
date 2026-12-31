@@ -140,6 +140,7 @@ typedef struct
 	u8 NextAddress;
 	EhciQh* AsyncHeadQh;
 	EhciQh* WorkQh;
+	EhciQh* IntrQh;
 	EhciQtd* QtdPool;
 	u8* SetupBuffer;
 	EhciDevice Devices[EHCI_MAX_DEVICES];
@@ -160,6 +161,7 @@ s32 EhciHardwareInit(EhciState* state);
 void EhciScanPorts(EhciState* state);
 s32 EhciControlTransfer(EhciState* state, u8 devAddr, u8 maxPacket, const u8 setup[8], void* data, u16 length);
 s32 EhciBulkTransfer(EhciState* state, u8 devAddr, u8 endpoint, u16 maxPacket, void* data, u16 length);
+s32 EhciInterruptTransfer(EhciState* state, u8 devAddr, u8 endpoint, u16 maxPacket, void* data, u16 length);
 s32 EhciSuspendPort(EhciState* state, u8 port);
 s32 EhciResumePort(EhciState* state, u8 port);
 u32 EhciReadHubParams(void);

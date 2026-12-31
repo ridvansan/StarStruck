@@ -84,4 +84,9 @@ s32 GetSecondKernelFlavor(u32* type, u16* unk)
 	*unk = 0;
 	return IPC_SUCCESS;
 }
+
+void debuglog_flush(const void* addr, u32 size)
+{
+	DCFlushRange(addr, size);
+}
 #endif
