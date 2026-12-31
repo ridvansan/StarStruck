@@ -24,7 +24,7 @@ BUILD			:= build
 SOURCES			:= $(shell find source -type d 2>/dev/null)
 INCLUDES		:= source
 DATA			:=
-MODULES			:= fs es oh0 oh1 ehci usbv5 stm di sdi ncd kd so ssl
+MODULES			:= fs es oh0 oh1 ehci usbv5 stm di sdi ncd kd so ssl wl wd usbeth
 
 #---------------------------------------------------------------------------------
 # options for code generation

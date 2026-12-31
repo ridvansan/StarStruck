@@ -16,6 +16,8 @@
 
 #define SSL_FD_HANDLE      1
 #define SSL_RECORD_HDR_LEN 5U
+#define SSL_MAC_LEN        20U
+#define SSL_AES_BLOCK_LEN  16U
 
 typedef struct
 {
@@ -33,6 +35,15 @@ typedef struct
 	u16 ActiveCipherSuite;
 	u8 ClientRandom[32];
 	u8 ServerRandom[32];
+	// Starlet IOSC key handles & TLS 1.0 CBC IV / sequence state
+	u32 ClientWriteKeyHandle;
+	u32 ServerWriteKeyHandle;
+	u32 ClientMacKeyHandle;
+	u32 ServerMacKeyHandle;
+	u8 ClientWriteIv[SSL_AES_BLOCK_LEN] ALIGNED(16);
+	u8 ServerWriteIv[SSL_AES_BLOCK_LEN] ALIGNED(16);
+	u64 WriteSeqNum;
+	u64 ReadSeqNum;
 	char Hostname[SSL_MAX_HOSTNAME_LEN];
 } SslContext;
 

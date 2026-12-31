@@ -59,7 +59,7 @@ static s32 stm_ioctl_u32(s32 fd, u32 ioctl, u32 inVal, u32* outVal)
 
 static void run_starstruck_hardware_tests(void)
 {
-	printf("\n=== StarStruck 13-Module Hardware Test ===\n");
+	printf("\n=== StarStruck 16-Module Hardware Test ===\n");
 
 	// Stage 1: Open /dev/stm/immediate & check version + blue slot LED
 	s32 stmFd = -1;
@@ -226,6 +226,22 @@ static void run_starstruck_hardware_tests(void)
 	if (sslFd >= 0)
 		IOS_Close(sslFd);
 	printf("      USBv5=0x%X | SO hostId=0x%08X | SSL fd=%d\n", venVer[0], (u32)hostId, sslFd);
+	s32 wlFd = IOS_Open("/dev/wl0", 0);
+	s32 wdFd = IOS_Open("/dev/net/wd/command", 0);
+	s32 ethFd = IOS_Open("/dev/net/usbeth/top", 0);
+	u32 wlChip[8] ATTRIBUTE_ALIGN(32) = { 0 };
+	if (wlFd >= 0)
+	{
+		DCFlushRange(wlChip, sizeof(wlChip));
+		IOS_Ioctl(wlFd, 0x05 /* IOCTL_WL_GET_STATUS */, NULL, 0, wlChip, sizeof(wlChip));
+		DCInvalidateRange(wlChip, sizeof(wlChip));
+		IOS_Close(wlFd);
+	}
+	if (wdFd >= 0)
+		IOS_Close(wdFd);
+	if (ethFd >= 0)
+		IOS_Close(ethFd);
+	printf("      WL chip=0x%04X | WD fd=%d | USBEth fd=%d\n", wlChip[1], wdFd, ethFd);
 
 	// Stage 6: Start WPAD under StarStruck OH1 and control STM live with Wiimote
 	printf("[6/6] Starting WPAD_Init() under StarStruck OH1...\n");
@@ -322,8 +338,8 @@ int main(int argc, char** argv)
 	WPAD_Init();
 	PAD_Init();
 
-	printf("StarStruck 13-Module Loader (IOS58 Core + USB + Net + SSL)\n");
-	printf("----------------------------------------------------------\n");
+	printf("StarStruck 16-Module Loader (Full IOS58 Core + USB + Net + WiFi + SSL)\n");
+	printf("----------------------------------------------------------------------\n");
 	if (read32(0x0d800064) != 0xFFFFFFFF)
 	{
 		printf("ERROR: AHB Access Disabled (enable <ahb_access/> in meta.xml)\n");
@@ -332,7 +348,7 @@ int main(int argc, char** argv)
 	}
 
 	printf("AHB Access: ENABLED\n");
-	printf("Press [A] on Wiimote to boot StarStruck (13 IOS Modules)\n");
+	printf("Press [A] on Wiimote to boot StarStruck (16 IOS Modules)\n");
 	printf("Press [HOME] to return to Homebrew Channel\n\n");
 	write16(0x0d8b420a, 0);
 

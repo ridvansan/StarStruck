@@ -25,7 +25,8 @@ typedef enum
 	AHB_UNKN7 = 7, //OHCI0
 	AHB_UNKN8 = 8, //Unknown
 	AHB_SDHC = 9,
-	AHB_UNKN10 = 0x0A, //Unknown
+	AHB_UNKN10 = 0x0A, //SDIO1 / WIFI
+	AHB_WIFI = 0x0A,
 	AHB_OHCI = 0x0B,   //Unknown
 	AHB_UNKN12 = 0x0C, //Unknown
 } AHBDEV;

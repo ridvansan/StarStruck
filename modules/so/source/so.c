@@ -11,6 +11,7 @@
 #include <ios/errno.h>
 #include <ios/ipc.h>
 #include <ios/printk.h>
+#include <ios/processor.h>
 #include <ios/syscalls.h>
 #include <string.h>
 
@@ -77,6 +78,39 @@ static s32 FindBoundSocket(const SoState* state, u32 type, u16 port, bool requir
 	return -1;
 }
 
+static bool ParseIpv4(const char* str, u32* outIp)
+{
+	if (str == NULL)
+		return false;
+	u32 parts[4] = { 0 };
+	u32 idx = 0;
+	const char* p = str;
+	while (idx < 4)
+	{
+		if (*p < '0' || *p > '9')
+			return false;
+		u32 val = 0;
+		while (*p >= '0' && *p <= '9')
+		{
+			val = val * 10U + (u32)(*p - '0');
+			if (val > 255U)
+				return false;
+			p++;
+		}
+		parts[idx++] = val;
+		if (idx < 4)
+		{
+			if (*p != '.')
+				return false;
+			p++;
+		}
+	}
+	if (*p != '\0')
+		return false;
+	*outIp = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+	return true;
+}
+
 static s32 HandleOpen(const IpcRequest* request)
 {
 	const char* path = request->Message.Open.Filepath;
@@ -117,6 +151,54 @@ static s32 HandleIoctl(SoState* state, const IpcRequest* request)
 
 		case IOCTL_SO_GETHOSTID:
 			return (s32)state->HostId;
+
+		case IOCTL_SO_INETATON:
+		case IOCTL_SO_INETPTON:
+		{
+			if (ioctl->InputBuffer == NULL || out == NULL || ioctl->IoLength < sizeof(u32))
+				return SO_EINVAL;
+			const char* str = (const char*)ioctl->InputBuffer;
+			if (ioctl->Ioctl == IOCTL_SO_INETPTON)
+			{
+				if (ioctl->InputLength < 8U)
+					return SO_EINVAL;
+				str = (const char*)ioctl->InputBuffer + 4U;
+			}
+			u32 ip = 0;
+			if (!ParseIpv4(str, &ip))
+				return 0;
+			out[0] = ip;
+			OSDCFlushRange(out, sizeof(u32));
+			return 1;
+		}
+
+		case IOCTL_SO_INETNTOP:
+		{
+			// Input: u32 family, u32 ipv4; Output: formatted "a.b.c.d"
+			if (in == NULL || ioctl->InputLength < 8U || out == NULL || ioctl->IoLength < 16U)
+				return SO_EINVAL;
+			u32 ip = in[1];
+			snprintf((char*)out, ioctl->IoLength, "%u.%u.%u.%u", (ip >> 24) & 0xFFU, (ip >> 16) & 0xFFU,
+			         (ip >> 8) & 0xFFU, ip & 0xFFU);
+			OSDCFlushRange(out, ioctl->IoLength);
+			return SO_OK;
+		}
+
+		case IOCTL_SO_GETHOSTBYNAME:
+		{
+			if (ioctl->InputBuffer == NULL || out == NULL || ioctl->IoLength < 32U)
+				return SO_EINVAL;
+			const char* host = (const char*)ioctl->InputBuffer;
+			u32 ip = 0;
+			if (strcmp(host, "localhost") == 0)
+				ip = SO_DEFAULT_HOSTID;
+			else if (!ParseIpv4(host, &ip))
+				return SO_EINVAL;
+			memset(out, 0, ioctl->IoLength);
+			out[0] = ip;
+			OSDCFlushRange(out, sizeof(u32));
+			return SO_OK;
+		}
 
 		case IOCTL_SO_GETLASTERROR:
 			if (in != NULL && ioctl->InputLength >= sizeof(s32))
@@ -568,6 +650,71 @@ static s32 HandleIoctlv(SoState* state, const IpcRequest* request)
 			return (s32)n;
 		}
 
+		case IOCTLV_SO_GETINTERFACEOPT:
+		{
+			// vec[0]=in { u32 iface, u32 opt }, vec[1]=out value, vec[2]=optional out len
+			if (ioctlv->InputArgc < 1 || ioctlv->IoArgc < 1 || vec[0].Data == NULL || vec[0].Length < 8U ||
+			    vec[1].Data == NULL || vec[1].Length < sizeof(u32))
+				return SO_EINVAL;
+			u32 opt = ((const u32*)vec[0].Data)[1];
+			u32 outLen = sizeof(u32);
+			if (opt == SO_IFOPT_IP)
+				*(u32*)vec[1].Data = state->HostId;
+			else if (opt == SO_IFOPT_NETMASK)
+				*(u32*)vec[1].Data = state->Netmask;
+			else if (opt == SO_IFOPT_GATEWAY)
+				*(u32*)vec[1].Data = state->Gateway;
+			else if (opt == SO_IFOPT_LINK_STATE)
+				*(u32*)vec[1].Data = state->LinkState;
+			else if (opt == SO_IFOPT_MAC && vec[1].Length >= 6U)
+			{
+				memcpy(vec[1].Data, state->MacAddr, 6U);
+				outLen = 6U;
+			}
+			else if (opt == SO_IFOPT_DNS && vec[1].Length >= 8U)
+			{
+				((u32*)vec[1].Data)[0] = state->PrimaryDns;
+				((u32*)vec[1].Data)[1] = state->SecondaryDns;
+				outLen = 8U;
+			}
+			else
+				return SO_EINVAL;
+
+			OSDCFlushRange(vec[1].Data, outLen);
+			if (ioctlv->IoArgc >= 2 && vec[2].Data != NULL && vec[2].Length >= sizeof(u32))
+			{
+				*(u32*)vec[2].Data = outLen;
+				OSDCFlushRange(vec[2].Data, sizeof(u32));
+			}
+			return SO_OK;
+		}
+
+		case IOCTLV_SO_SETINTERFACEOPT:
+		{
+			if (ioctlv->InputArgc < 2 || vec[0].Data == NULL || vec[0].Length < 8U || vec[1].Data == NULL ||
+			    vec[1].Length < sizeof(u32))
+				return SO_EINVAL;
+			u32 opt = ((const u32*)vec[0].Data)[1];
+			if (opt == SO_IFOPT_IP)
+				state->HostId = *(const u32*)vec[1].Data;
+			else if (opt == SO_IFOPT_NETMASK)
+				state->Netmask = *(const u32*)vec[1].Data;
+			else if (opt == SO_IFOPT_GATEWAY)
+				state->Gateway = *(const u32*)vec[1].Data;
+			else if (opt == SO_IFOPT_LINK_STATE)
+				state->LinkState = *(const u32*)vec[1].Data;
+			else if (opt == SO_IFOPT_MAC && vec[1].Length >= 6U)
+				memcpy(state->MacAddr, vec[1].Data, 6U);
+			else if (opt == SO_IFOPT_DNS && vec[1].Length >= 8U)
+			{
+				state->PrimaryDns = ((const u32*)vec[1].Data)[0];
+				state->SecondaryDns = ((const u32*)vec[1].Data)[1];
+			}
+			else
+				return SO_EINVAL;
+			return SO_OK;
+		}
+
 		default:
 			return SO_EINVAL;
 	}
@@ -578,6 +725,12 @@ s32 SoInit(SoState* state, void** queueBuf, u32 queueLen)
 	memset(state, 0, sizeof(*state));
 	state->QueueId = -1;
 	state->HostId = SO_DEFAULT_HOSTID;
+	state->Netmask = 0xFF000000U;
+	state->Gateway = SO_DEFAULT_HOSTID;
+	state->LinkState = 1U;
+	state->MacAddr[0] = 0x00;
+	state->MacAddr[1] = 0x17;
+	state->MacAddr[2] = 0xAB;
 	state->NextEphemeralPort = 49152U;
 
 	s32 ret = OSCreateMessageQueue(queueBuf, queueLen);

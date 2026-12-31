@@ -30,10 +30,24 @@
 #define IOCTLV_SO_SENDTO        0x0DU
 #define IOCTL_SO_SHUTDOWN       0x0EU
 #define IOCTL_SO_SOCKET         0x0FU
-#define IOCTL_SO_GETHOSTID      0x10U
-#define IOCTL_SO_GETLASTERROR   0x15U
-#define IOCTL_SO_STARTUP        0x1FU
-#define IOCTL_SO_CLEANUP        0x20U
+#define IOCTL_SO_GETHOSTID        0x10U
+#define IOCTL_SO_GETHOSTBYNAME    0x11U
+#define IOCTL_SO_GETLASTERROR     0x15U
+#define IOCTL_SO_INETATON         0x16U
+#define IOCTL_SO_INETPTON         0x17U
+#define IOCTL_SO_INETNTOP         0x18U
+#define IOCTL_SO_STARTUP          0x1FU
+#define IOCTL_SO_CLEANUP          0x20U
+#define IOCTLV_SO_GETINTERFACEOPT 0x21U
+#define IOCTLV_SO_SETINTERFACEOPT 0x22U
+
+// Interface option IDs (matching libogc network_wii.c)
+#define SO_IFOPT_IP               0x4003U
+#define SO_IFOPT_NETMASK          0x4004U
+#define SO_IFOPT_GATEWAY          0x4005U
+#define SO_IFOPT_MAC              0x1004U
+#define SO_IFOPT_LINK_STATE       0x1005U
+#define SO_IFOPT_DNS              0xB003U
 
 // Address families & socket types
 #define SO_AF_INET              2U

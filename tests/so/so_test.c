@@ -235,10 +235,47 @@ static void TestUdpLoopbackSendRecv(void)
 	CHECK(fromAddr.Port >= 49152U);
 }
 
+static void TestIpv4ParsingInterfaceOptsAndDns(void)
+{
+	ResetEnv();
+
+	// inet_aton & inet_ntop round-trip
+	u32 ipOut = 0;
+	CHECK_EQUAL(SendIoctl(IOCTL_SO_INETATON, (void*)"192.168.1.42", 13, &ipOut, sizeof(ipOut)), 1);
+	CHECK_EQUAL(ipOut, 0xC0A8012AU);
+	CHECK_EQUAL(SendIoctl(IOCTL_SO_INETATON, (void*)"999.1.2.3", 10, &ipOut, sizeof(ipOut)), 0);
+
+	u32 ntopIn[2] = { SO_AF_INET, 0xC0A8012AU };
+	char ntopOut[32];
+	memset(ntopOut, 0, sizeof(ntopOut));
+	CHECK_EQUAL(SendIoctl(IOCTL_SO_INETNTOP, ntopIn, sizeof(ntopIn), ntopOut, sizeof(ntopOut)), SO_OK);
+	CHECK(strcmp(ntopOut, "192.168.1.42") == 0);
+
+	// gethostbyname localhost & dotted-quad
+	u32 hostOut[8];
+	CHECK_EQUAL(SendIoctl(IOCTL_SO_GETHOSTBYNAME, (void*)"localhost", 10, hostOut, sizeof(hostOut)), SO_OK);
+	CHECK_EQUAL(hostOut[0], SO_DEFAULT_HOSTID);
+
+	// SETINTERFACEOPT / GETINTERFACEOPT for IP & DNS
+	u32 ifKey[2] = { 0, SO_IFOPT_IP };
+	u32 newIp = 0x0A000005U;
+	IoctlvMessageData setVec[2] = { { ifKey, sizeof(ifKey) }, { &newIp, sizeof(newIp) } };
+	CHECK_EQUAL(SendIoctlv(IOCTLV_SO_SETINTERFACEOPT, 2, 0, setVec), SO_OK);
+
+	u32 readIp = 0;
+	u32 readLen = 0;
+	IoctlvMessageData getVec[3] = { { ifKey, sizeof(ifKey) }, { &readIp, sizeof(readIp) }, { &readLen, sizeof(readLen) } };
+	CHECK_EQUAL(SendIoctlv(IOCTLV_SO_GETINTERFACEOPT, 1, 2, getVec), SO_OK);
+	CHECK_EQUAL(readIp, 0x0A000005U);
+	CHECK_EQUAL(readLen, 4U);
+	CHECK_EQUAL((u32)SendIoctl(IOCTL_SO_GETHOSTID, NULL, 0, NULL, 0), 0x0A000005U);
+}
+
 int main(void)
 {
 	TestStartupHostIdFcntlAndSockOpt();
 	TestTcpLoopbackAcceptSendRecvPollShutdown();
 	TestUdpLoopbackSendRecv();
+	TestIpv4ParsingInterfaceOptsAndDns();
 	return TestFinish("so");
 }

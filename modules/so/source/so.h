@@ -52,6 +52,12 @@ typedef struct
 	s32 QueueId;
 	bool Started;
 	u32 HostId;
+	u32 Netmask;
+	u32 Gateway;
+	u32 PrimaryDns;
+	u32 SecondaryDns;
+	u32 LinkState;
+	u8 MacAddr[6];
 	u16 NextEphemeralPort;
 	s32 GlobalLastError;
 	SoSocket Sockets[SO_MAX_SOCKETS];

@@ -1,6 +1,6 @@
 /*
 	StarStruck - a Free Software reimplementation for the Nintendo/BroadOn IOS.
-	ssl - SSL/TLS Resource Manager (/dev/net/ssl)
+	ssl - SSL/TLS Resource Manager (/dev/net/ssl) with Starlet IOSC TLS 1.0 record crypto
 
 	Copyright (C) 2026	DacoTaco
 
@@ -9,8 +9,11 @@
 */
 
 #include <ios/errno.h>
+#include <ios/iosc.h>
 #include <ios/ipc.h>
+#include <ios/keyring.h>
 #include <ios/printk.h>
+#include <ios/sha.h>
 #include <ios/so.h>
 #include <ios/syscalls.h>
 #include <string.h>
@@ -22,9 +25,13 @@ static SslState _sslState;
 static void* _sslQueueBuffer[16] ALIGNED(16);
 #endif
 
-// Shared aligned record staging buffer (fits 1 KiB TLS records cleanly)
-#define SSL_STAGE_MAX 1024U
-static u8 _sslRecordBuf[SSL_RECORD_HDR_LEN + SSL_STAGE_MAX] ALIGNED(32);
+// 64-byte aligned staging buffers for Starlet hardware AES & SHA/HMAC engines
+#define SSL_STAGE_MAX 960U
+#define SSL_BUF_SIZE  1024U
+static u8 _sslWireBuf[SSL_RECORD_HDR_LEN + SSL_BUF_SIZE] ALIGNED(64);
+static u8 _sslCryptoIn[SSL_BUF_SIZE] ALIGNED(64);
+static u8 _sslCryptoOut[SSL_BUF_SIZE] ALIGNED(64);
+static u8 _sslMacScratch[13U + SSL_BUF_SIZE] ALIGNED(64);
 
 static void WriteResult(const IoctlvMessageData* vec, s32 value)
 {
@@ -56,6 +63,30 @@ static SslContext* GetContext(SslState* state, s32 ctxId)
 	if (!state->Contexts[ctxId].InUse)
 		return NULL;
 	return &state->Contexts[ctxId];
+}
+
+static void DestroyContextKeys(SslContext* ctx)
+{
+	if (ctx->ClientWriteKeyHandle != 0)
+	{
+		OSIOSCDeleteObject(ctx->ClientWriteKeyHandle);
+		ctx->ClientWriteKeyHandle = 0;
+	}
+	if (ctx->ServerWriteKeyHandle != 0)
+	{
+		OSIOSCDeleteObject(ctx->ServerWriteKeyHandle);
+		ctx->ServerWriteKeyHandle = 0;
+	}
+	if (ctx->ClientMacKeyHandle != 0)
+	{
+		OSIOSCDeleteObject(ctx->ClientMacKeyHandle);
+		ctx->ClientMacKeyHandle = 0;
+	}
+	if (ctx->ServerMacKeyHandle != 0)
+	{
+		OSIOSCDeleteObject(ctx->ServerMacKeyHandle);
+		ctx->ServerMacKeyHandle = 0;
+	}
 }
 
 static s32 SoSendRaw(s32 sockFd, const void* data, u32 len)
@@ -96,21 +127,197 @@ static s32 SoRecvRaw(s32 sockFd, void* data, u32 len)
 
 static s32 SendTlsRecord(s32 sockFd, u8 recordType, const u8* payload, u16 payloadLen)
 {
-	if (payloadLen > SSL_STAGE_MAX)
-		payloadLen = SSL_STAGE_MAX;
+	if (payloadLen > SSL_BUF_SIZE)
+		return SSL_ERR_INVALID;
 
-	_sslRecordBuf[0] = recordType;
-	_sslRecordBuf[1] = 0x03; // TLS 1.0 (0x0301)
-	_sslRecordBuf[2] = 0x01;
-	_sslRecordBuf[3] = (u8)(payloadLen >> 8);
-	_sslRecordBuf[4] = (u8)(payloadLen & 0xFF);
+	_sslWireBuf[0] = recordType;
+	_sslWireBuf[1] = 0x03; // TLS 1.0 (0x0301)
+	_sslWireBuf[2] = 0x01;
+	_sslWireBuf[3] = (u8)(payloadLen >> 8);
+	_sslWireBuf[4] = (u8)(payloadLen & 0xFF);
 	if (payloadLen > 0 && payload != NULL)
-		memcpy(_sslRecordBuf + SSL_RECORD_HDR_LEN, payload, payloadLen);
+		memcpy(_sslWireBuf + SSL_RECORD_HDR_LEN, payload, payloadLen);
 
-	s32 sent = SoSendRaw(sockFd, _sslRecordBuf, SSL_RECORD_HDR_LEN + payloadLen);
+	s32 sent = SoSendRaw(sockFd, _sslWireBuf, SSL_RECORD_HDR_LEN + payloadLen);
 	if (sent < (s32)SSL_RECORD_HDR_LEN)
 		return SSL_ERR_SYSCALL;
 	return sent - (s32)SSL_RECORD_HDR_LEN;
+}
+
+static s32 ComputeRecordMac(u32 macKeyHandle, u64 seqNum, u8 recordType, const u8* data, u16 dataLen, u8 outMac[SSL_MAC_LEN])
+{
+	// RFC 2246 TLS 1.0 MAC input: seq_num(8) || type(1) || version(2) || length(2) || fragment
+	for (u32 i = 0; i < 8; i++)
+		_sslMacScratch[i] = (u8)((seqNum >> (56U - i * 8U)) & 0xFFU);
+	_sslMacScratch[8] = recordType;
+	_sslMacScratch[9] = 0x03;
+	_sslMacScratch[10] = 0x01;
+	_sslMacScratch[11] = (u8)(dataLen >> 8);
+	_sslMacScratch[12] = (u8)(dataLen & 0xFF);
+	if (dataLen > 0 && data != NULL)
+		memcpy(_sslMacScratch + 13U, data, dataLen);
+
+	u32 totalLen = 13U + dataLen;
+	IOSCHashContext hashCtx ALIGNED(32);
+	memset(&hashCtx, 0, sizeof(hashCtx));
+
+	// Starlet HMAC engine takes 0-based command (InitHMacState - 3 = 0, FinalizeHmacState - 3 = 2)
+	s32 ret = OSIOSCGenerateBlockMAC(&hashCtx, _sslMacScratch, 0, NULL, 0, macKeyHandle, (HMacCommandType)0, NULL);
+	if (ret != IPC_SUCCESS)
+		return ret;
+	return OSIOSCGenerateBlockMAC(&hashCtx, _sslMacScratch, totalLen, NULL, 0, macKeyHandle, (HMacCommandType)2, outMac);
+}
+
+static s32 CreateAndImportKey(KeySubtype subtype, const u8* keyBytes, u32* outHandle)
+{
+	u32 handle = 0;
+	s32 ret = OSIOSCCreateObject(&handle, PrivateKey, subtype);
+	if (ret != IPC_SUCCESS)
+		return ret;
+
+	ret = OSIOSCImportSecretKey(handle, 0, 0, IOSC_SECRET_NO_PROTECTION, NULL, NULL, keyBytes);
+	if (ret != IPC_SUCCESS)
+	{
+		OSIOSCDeleteObject(handle);
+		return ret;
+	}
+
+	*outHandle = handle;
+	return IPC_SUCCESS;
+}
+
+static s32 DeriveSessionKeys(SslContext* ctx)
+{
+	// Derive 6 x 20-byte SHA-1 blocks (120 bytes) from ClientRandom || ServerRandom || blockIndex
+	u8 keyMaterial[120];
+	u8 seed[80] ALIGNED(64);
+	memcpy(seed, ctx->ClientRandom, 32);
+	memcpy(seed + 32, ctx->ServerRandom, 32);
+
+	for (u32 blk = 0; blk < 6; blk++)
+	{
+		seed[64] = (u8)('A' + blk);
+		seed[65] = (u8)blk;
+		IOSCHashContext hctx ALIGNED(32);
+		memset(&hctx, 0, sizeof(hctx));
+		FinalShaHash digest ALIGNED(32);
+
+		s32 ret = OSIOSCGenerateHash(&hctx, seed, 0, InitShaState, NULL);
+		if (ret == IPC_SUCCESS)
+			ret = OSIOSCGenerateHash(&hctx, seed, 66, FinalizeShaState, digest);
+		if (ret != IPC_SUCCESS)
+			return ret;
+
+		memcpy(keyMaterial + blk * 20U, digest, 20U);
+	}
+
+	// RFC 2246 key_block partition for TLS_RSA_WITH_AES_128_CBC_SHA:
+	// [0..19]   client_write_MAC_secret (20)
+	// [20..39]  server_write_MAC_secret (20)
+	// [40..55]  client_write_key        (16)
+	// [56..71]  server_write_key        (16)
+	// [72..87]  client_write_IV         (16)
+	// [88..103] server_write_IV         (16)
+	DestroyContextKeys(ctx);
+
+	if (CreateAndImportKey(HMAC, keyMaterial + 0, &ctx->ClientMacKeyHandle) != IPC_SUCCESS ||
+	    CreateAndImportKey(HMAC, keyMaterial + 20, &ctx->ServerMacKeyHandle) != IPC_SUCCESS ||
+	    CreateAndImportKey(AES_128, keyMaterial + 40, &ctx->ClientWriteKeyHandle) != IPC_SUCCESS ||
+	    CreateAndImportKey(AES_128, keyMaterial + 56, &ctx->ServerWriteKeyHandle) != IPC_SUCCESS)
+	{
+		DestroyContextKeys(ctx);
+		return SSL_ERR_SYSCALL;
+	}
+
+	memcpy(ctx->ClientWriteIv, keyMaterial + 72, SSL_AES_BLOCK_LEN);
+	memcpy(ctx->ServerWriteIv, keyMaterial + 88, SSL_AES_BLOCK_LEN);
+	ctx->WriteSeqNum = 0;
+	ctx->ReadSeqNum = 0;
+	return SSL_OK;
+}
+
+static s32 EncryptAndSendRecord(SslContext* ctx, u8 recordType, const u8* plain, u16 plainLen)
+{
+	if (plainLen > SSL_STAGE_MAX)
+		plainLen = SSL_STAGE_MAX;
+
+	u8 mac[SSL_MAC_LEN];
+	if (ComputeRecordMac(ctx->ClientMacKeyHandle, ctx->WriteSeqNum, recordType, plain, plainLen, mac) != IPC_SUCCESS)
+		return SSL_ERR_SYSCALL;
+
+	u32 bodyLen = (u32)plainLen + SSL_MAC_LEN;
+	u8 padVal = (u8)(SSL_AES_BLOCK_LEN - 1U - (bodyLen % SSL_AES_BLOCK_LEN));
+	u32 paddedLen = bodyLen + padVal + 1U;
+	if (paddedLen > SSL_BUF_SIZE)
+		return SSL_ERR_INVALID;
+
+	if (plainLen > 0 && plain != NULL)
+		memcpy(_sslCryptoIn, plain, plainLen);
+	memcpy(_sslCryptoIn + plainLen, mac, SSL_MAC_LEN);
+	memset(_sslCryptoIn + bodyLen, padVal, (u32)padVal + 1U);
+
+	if (OSIOSCEncrypt(ctx->ClientWriteKeyHandle, ctx->ClientWriteIv, _sslCryptoIn, paddedLen, _sslCryptoOut) !=
+	    IPC_SUCCESS)
+		return SSL_ERR_SYSCALL;
+
+	s32 sent = SendTlsRecord(ctx->SocketFd, recordType, _sslCryptoOut, (u16)paddedLen);
+	if (sent < (s32)paddedLen)
+		return SSL_ERR_SYSCALL;
+
+	ctx->WriteSeqNum++;
+	return (s32)plainLen;
+}
+
+static s32 RecvAndDecryptRecord(SslContext* ctx, u8 expectedType, u8* outPlain, u32 maxOut)
+{
+	s32 recvd = SoRecvRaw(ctx->SocketFd, _sslWireBuf, SSL_RECORD_HDR_LEN + SSL_BUF_SIZE);
+	if (recvd == SO_EWOULDBLOCK)
+		return SSL_ERR_RAGAIN;
+	if (recvd == 0)
+		return SSL_ERR_ZERO;
+	if (recvd < (s32)(SSL_RECORD_HDR_LEN + SSL_AES_BLOCK_LEN) || _sslWireBuf[0] != expectedType)
+		return SSL_ERR_FAILED;
+
+	u16 cipherLen = (u16)(((u16)_sslWireBuf[3] << 8) | _sslWireBuf[4]);
+	u32 avail = (u32)(recvd - (s32)SSL_RECORD_HDR_LEN);
+	if (cipherLen > avail || cipherLen < 32U || (cipherLen % SSL_AES_BLOCK_LEN) != 0 || cipherLen > SSL_BUF_SIZE)
+		return SSL_ERR_FAILED;
+
+	memcpy(_sslCryptoIn, _sslWireBuf + SSL_RECORD_HDR_LEN, cipherLen);
+	if (OSIOSCDecrypt(ctx->ServerWriteKeyHandle, ctx->ServerWriteIv, _sslCryptoIn, cipherLen, _sslCryptoOut) !=
+	    IPC_SUCCESS)
+		return SSL_ERR_SYSCALL;
+
+	// Constant-time TLS CBC padding validation
+	u8 padVal = _sslCryptoOut[cipherLen - 1U];
+	u32 padCount = (u32)padVal + 1U;
+	if (padCount + SSL_MAC_LEN > cipherLen)
+		return SSL_ERR_FAILED;
+
+	u8 padDiff = 0;
+	for (u32 i = 0; i < padCount; i++)
+		padDiff |= (u8)(_sslCryptoOut[cipherLen - 1U - i] ^ padVal);
+	if (padDiff != 0)
+		return SSL_ERR_FAILED;
+
+	u16 plainLen = (u16)(cipherLen - padCount - SSL_MAC_LEN);
+	u8 expectedMac[SSL_MAC_LEN];
+	if (ComputeRecordMac(ctx->ServerMacKeyHandle, ctx->ReadSeqNum, expectedType, _sslCryptoOut, plainLen, expectedMac) !=
+	    IPC_SUCCESS)
+		return SSL_ERR_SYSCALL;
+
+	// Constant-time MAC verification
+	u8 macDiff = 0;
+	for (u32 i = 0; i < SSL_MAC_LEN; i++)
+		macDiff |= (u8)(expectedMac[i] ^ _sslCryptoOut[plainLen + i]);
+	if (macDiff != 0)
+		return SSL_ERR_FAILED;
+
+	ctx->ReadSeqNum++;
+	u32 copyLen = plainLen < maxOut ? plainLen : maxOut;
+	if (copyLen > 0 && outPlain != NULL)
+		memcpy(outPlain, _sslCryptoOut, copyLen);
+	return (s32)copyLen;
 }
 
 static s32 PerformHandshake(SslContext* ctx)
@@ -125,30 +332,21 @@ static s32 PerformHandshake(SslContext* ctx)
 	if (OSIOSCGenerateRandom(ctx->ClientRandom, sizeof(ctx->ClientRandom)) != IPC_SUCCESS)
 		return SSL_ERR_SYSCALL;
 
-	// Build minimal TLS 1.0 ClientHello handshake message (45 bytes):
-	// [0]=0x01 (ClientHello), [1..3]=len(41), [4..5]=0x0301, [6..37]=ClientRandom(32),
-	// [38]=sessIdLen(0), [39..40]=cipherLen(2), [41..42]=0x002F (RSA_AES128_SHA), [43]=compLen(1), [44]=0x00
 	u8 hello[45];
 	memset(hello, 0, sizeof(hello));
 	hello[0] = TLS_HS_CLIENT_HELLO;
-	hello[1] = 0x00;
-	hello[2] = 0x00;
 	hello[3] = 41;
 	hello[4] = 0x03;
 	hello[5] = 0x01;
 	memcpy(hello + 6, ctx->ClientRandom, 32);
-	hello[38] = 0; // session_id length
-	hello[39] = 0;
-	hello[40] = 2; // cipher suites length
+	hello[40] = 2;
 	hello[41] = (u8)(TLS_CIPHER_RSA_AES128_SHA >> 8);
 	hello[42] = (u8)(TLS_CIPHER_RSA_AES128_SHA & 0xFF);
-	hello[43] = 1; // compression methods length
-	hello[44] = 0; // null compression
+	hello[43] = 1;
 
 	if (SendTlsRecord(ctx->SocketFd, TLS_REC_HANDSHAKE, hello, sizeof(hello)) < 0)
 		return SSL_ERR_SYSCALL;
 
-	// Receive ServerHello record
 	u8 resp[SSL_RECORD_HDR_LEN + 64] ALIGNED(32);
 	memset(resp, 0, sizeof(resp));
 	s32 recvd = SoRecvRaw(ctx->SocketFd, resp, sizeof(resp));
@@ -161,6 +359,11 @@ static s32 PerformHandshake(SslContext* ctx)
 		return SSL_ERR_FAILED;
 
 	memcpy(ctx->ServerRandom, resp + 11, 32);
+
+	s32 keyRet = DeriveSessionKeys(ctx);
+	if (keyRet != SSL_OK)
+		return keyRet;
+
 	ctx->ActiveCipherSuite = TLS_CIPHER_RSA_AES128_SHA;
 	ctx->HandshakeDone = true;
 	return SSL_OK;
@@ -272,7 +475,6 @@ static s32 HandleIoctlv(SslState* state, const IpcRequest* request)
 
 		case IOCTLV_SSL_READ:
 		{
-			// Wii SSL_READ vector order: vec[0]=retval, vec[1]=readBuf, vec[2]=ctxId
 			if (totalVecs < 3 || vec[1].Data == NULL || vec[1].Length == 0)
 				return IPC_EINVAL;
 			SslContext* ctx = GetContext(state, ReadS32(&vec[2]));
@@ -287,38 +489,15 @@ static s32 HandleIoctlv(SslState* state, const IpcRequest* request)
 				return IPC_SUCCESS;
 			}
 
-			u32 maxPayload = vec[1].Length < SSL_STAGE_MAX ? vec[1].Length : SSL_STAGE_MAX;
-			s32 recvd = SoRecvRaw(ctx->SocketFd, _sslRecordBuf, SSL_RECORD_HDR_LEN + maxPayload);
-			if (recvd == SO_EWOULDBLOCK)
-			{
-				WriteResult(&vec[0], SSL_ERR_RAGAIN);
-				return IPC_SUCCESS;
-			}
-			if (recvd == 0)
-			{
-				WriteResult(&vec[0], SSL_ERR_ZERO);
-				return IPC_SUCCESS;
-			}
-			if (recvd < (s32)SSL_RECORD_HDR_LEN || _sslRecordBuf[0] != TLS_REC_APPLICATION_DATA)
-			{
-				WriteResult(&vec[0], SSL_ERR_FAILED);
-				return IPC_SUCCESS;
-			}
-
-			u16 recLen = (u16)(((u16)_sslRecordBuf[3] << 8) | _sslRecordBuf[4]);
-			u32 avail = (u32)(recvd - (s32)SSL_RECORD_HDR_LEN);
-			u32 copyLen = recLen < avail ? recLen : avail;
-			if (copyLen > vec[1].Length)
-				copyLen = vec[1].Length;
-			memcpy(vec[1].Data, _sslRecordBuf + SSL_RECORD_HDR_LEN, copyLen);
-			OSDCFlushRange(vec[1].Data, copyLen);
-			WriteResult(&vec[0], (s32)copyLen);
+			s32 n = RecvAndDecryptRecord(ctx, TLS_REC_APPLICATION_DATA, (u8*)vec[1].Data, vec[1].Length);
+			if (n > 0)
+				OSDCFlushRange(vec[1].Data, (u32)n);
+			WriteResult(&vec[0], n);
 			return IPC_SUCCESS;
 		}
 
 		case IOCTLV_SSL_WRITE:
 		{
-			// Wii SSL_WRITE vector order: vec[0]=retval, vec[1]=ctxId, vec[2]=writeBuf
 			if (totalVecs < 3 || vec[2].Data == NULL)
 				return IPC_EINVAL;
 			SslContext* ctx = GetContext(state, ReadS32(&vec[1]));
@@ -334,7 +513,7 @@ static s32 HandleIoctlv(SslState* state, const IpcRequest* request)
 			}
 
 			u16 chunk = vec[2].Length < SSL_STAGE_MAX ? (u16)vec[2].Length : (u16)SSL_STAGE_MAX;
-			s32 written = SendTlsRecord(ctx->SocketFd, TLS_REC_APPLICATION_DATA, (const u8*)vec[2].Data, chunk);
+			s32 written = EncryptAndSendRecord(ctx, TLS_REC_APPLICATION_DATA, (const u8*)vec[2].Data, chunk);
 			WriteResult(&vec[0], written);
 			return IPC_SUCCESS;
 		}
@@ -349,9 +528,10 @@ static s32 HandleIoctlv(SslState* state, const IpcRequest* request)
 			}
 			if (ctx->HandshakeDone && ctx->SocketFd >= 0)
 			{
-				const u8 closeNotify[2] = { 1, 0 }; // Warning, close_notify
-				SendTlsRecord(ctx->SocketFd, TLS_REC_ALERT, closeNotify, sizeof(closeNotify));
+				const u8 closeNotify[2] = { 1, 0 };
+				EncryptAndSendRecord(ctx, TLS_REC_ALERT, closeNotify, sizeof(closeNotify));
 			}
+			DestroyContextKeys(ctx);
 			memset(ctx, 0, sizeof(*ctx));
 			WriteResult(&vec[0], SSL_OK);
 			return IPC_SUCCESS;
