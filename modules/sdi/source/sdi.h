@@ -87,6 +87,7 @@ extern u32 SdiMockRegs[];
 #define SDHC_NINTR_CARD_INSERT     (1U << 6)
 #define SDHC_NINTR_CARD_REMOVE     (1U << 7)
 #define SDHC_NINTR_ERROR           (1U << 15)
+#define SDHC_EINTR_MASK            0xFFFF0000U // The error status, when it is read together with the normal one
 
 // SD standard commands used during ResetCard
 #define SD_CMD_GO_IDLE_STATE       0U

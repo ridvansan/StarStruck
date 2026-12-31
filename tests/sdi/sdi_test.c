@@ -34,6 +34,16 @@ static bool MockAppCmdPending;
 static bool MockForceError;
 static u32 MockAcmd41Polls;
 
+// What the two interrupt status registers really contain, the register can only clear bits of it
+static u32 MockStatus;
+static u32 MockCommandCount;
+static u32 MockDmaStops;
+static bool MockIsStopped;
+static u32 MockTransferLeft;
+static u8* MockCardData;
+static bool MockIsWrite;
+static u32 MockUselessWaits;
+
 static s32 LastReplyResult;
 static u32 ReplyCount;
 static s32 NextQueueId;
@@ -43,62 +53,97 @@ static void MockSetPresentState(u32 val)
 	SdiMockRegs[SDHC_REG_PRESENT_STATE / 4] = val;
 }
 
-static void SimulateSdhcHardware(void);
+static void RunCommand(void);
 
+static void SetStatus(u32 bits)
+{
+	MockStatus |= bits;
+	SdiMockRegs[SDHC_REG_NINTR_STATUS / 4] = MockStatus;
+}
+
+// Every write reaches the controller as a whole word
 void SdiMockOnWrite(u32 reg)
 {
+	const u32 word = reg & ~3U;
+
 	if (reg == SDHC_REG_SOFTWARE_RESET)
 	{
 		// Hardware clears software reset bits immediately once reset finishes
-		SdiMockRegs[SDHC_REG_SOFTWARE_RESET / 4] &= ~0xFF000000U;
+		SdiMockRegs[SDHC_REG_CLOCK_CTL / 4] &= ~0xFF000000U;
 	}
-	else if (reg == SDHC_REG_CLOCK_CTL)
+	else if (word == SDHC_REG_CLOCK_CTL)
 	{
 		// Hardware asserts INTCLK_STABLE once INTCLK_EN is turned on
-		u32 word = SdiMockRegs[SDHC_REG_CLOCK_CTL / 4];
-		if (word & SDHC_CCTL_INTCLK_EN)
-			SdiMockRegs[SDHC_REG_CLOCK_CTL / 4] = word | SDHC_CCTL_INTCLK_STABLE;
+		if (SdiMockRegs[SDHC_REG_CLOCK_CTL / 4] & SDHC_CCTL_INTCLK_EN)
+			SdiMockRegs[SDHC_REG_CLOCK_CTL / 4] |= SDHC_CCTL_INTCLK_STABLE;
 	}
-	else if (reg == SDHC_REG_NINTR_STATUS)
+	else if (word == SDHC_REG_NINTR_STATUS)
 	{
-		// W1C: clearing normal interrupt status clears the written bits
-		SdiMockRegs[SDHC_REG_NINTR_STATUS / 4] &= ~0x0000FFFFU;
+		// Writing 1 clears a bit, in both halves
+		MockStatus &= ~SdiMockRegs[SDHC_REG_NINTR_STATUS / 4];
+		SetStatus(0);
 	}
-	else if (reg == SDHC_REG_EINTR_STATUS)
+	else if (word == SDHC_REG_TRANSFER_MODE)
 	{
-		// W1C: clearing error interrupt status clears the upper 16 bits of word 0x30
-		SdiMockRegs[SDHC_REG_NINTR_STATUS / 4] &= ~0xFFFF0000U;
+		RunCommand();
 	}
-	else if (reg == SDHC_REG_COMMAND)
+	else if (word == SDHC_REG_DMA_ADDR)
 	{
-		SimulateSdhcHardware();
+		MockIsStopped = false;
 	}
 }
 
-static void SimulateSdhcHardware(void)
+// Moves the data up to the next 512 KB boundary, the driver has to write the address to go on from there
+static void RunTransfer(void)
 {
-	// Auto-clear software reset bit and stabilize internal clock whenever enabled
-	u8 swrst = SdiRead8(SDHC_REG_SOFTWARE_RESET);
-	if (swrst != 0)
-		SdiWrite8(SDHC_REG_SOFTWARE_RESET, 0);
+	u32 address = SdiRead32(SDHC_REG_DMA_ADDR);
+	u32 size = 0x80000U - (address & 0x7FFFFU);
+	if (size > MockTransferLeft)
+		size = MockTransferLeft;
 
-	u16 cctl = SdiRead16(SDHC_REG_CLOCK_CTL);
-	if ((cctl & SDHC_CCTL_INTCLK_EN) && !(cctl & SDHC_CCTL_INTCLK_STABLE))
-		SdiWrite16(SDHC_REG_CLOCK_CTL, (u16)(cctl | SDHC_CCTL_INTCLK_STABLE));
+	if (MockIsWrite)
+		memcpy(MockCardData, (const void*)address, size);
+	else
+		memcpy((void*)address, MockCardData, size);
 
-	u16 cmdReg = SdiRead16(SDHC_REG_COMMAND);
-	if (cmdReg == 0 && SdiRead32(SDHC_REG_ARGUMENT) == 0 && (SdiRead16(SDHC_REG_NINTR_STATUS) & SDHC_NINTR_CMD_COMPLETE))
-		return;
+	SdiMockRegs[SDHC_REG_DMA_ADDR / 4] = address + size;
+	MockCardData += size;
+	MockTransferLeft -= size;
+	if (MockTransferLeft != 0)
+	{
+		MockDmaStops++;
+		MockIsStopped = true;
+	}
+	SetStatus(MockTransferLeft != 0 ? SDHC_NINTR_DMA_INT : SDHC_NINTR_XFER_COMPLETE);
+}
+
+static void StartTransfer(u32 sector, bool isWrite)
+{
+	const u32 offset = sector * MOCK_SD_BLOCK_SIZE;
+	const u32 total = (SdiRead16(SDHC_REG_BLOCK_SIZE) & 0x0FFFU) * SdiRead16(SDHC_REG_BLOCK_COUNT);
+
+	CHECK(offset + total <= sizeof(MockCardStorage));
+	MockCardData = MockCardStorage + offset;
+	MockTransferLeft = total;
+	MockIsWrite = isWrite;
+}
+
+static void RunCommand(void)
+{
+	const u16 cmdReg = SdiRead16(SDHC_REG_COMMAND);
+	MockCommandCount++;
+
+	// A command that starts before the last one ended is lost
+	CHECK_EQUAL(MockTransferLeft, 0);
 
 	// If error injection is enabled, raise error status directly in mock registers
 	if (MockForceError)
 	{
-		SdiMockRegs[SDHC_REG_NINTR_STATUS / 4] = (0x0001U << 16) | SDHC_NINTR_ERROR;
+		SetStatus((0x0001U << 16) | SDHC_NINTR_ERROR);
 		return;
 	}
 
 	u32 cmdIndex = (cmdReg >> 8) & 0x3FU;
-	bool hasData = (cmdReg & SDHC_CMD_DATA_PRESENT) != 0;
 	u32 arg = SdiRead32(SDHC_REG_ARGUMENT);
 
 	u32 r0 = 0, r1 = 0, r2 = 0, r3 = 0;
@@ -142,30 +187,14 @@ static void SimulateSdhcHardware(void)
 				break;
 			case SD_CMD_READ_SINGLE_BLOCK:
 			case SD_CMD_READ_MULTIPLE_BLOCK:
-			{
-				u32 dma = SdiRead32(SDHC_REG_DMA_ADDR);
-				u32 blkSz = SdiRead16(SDHC_REG_BLOCK_SIZE) & 0x0FFFU;
-				u32 blkCnt = SdiRead16(SDHC_REG_BLOCK_COUNT);
-				u32 byteOff = arg * MOCK_SD_BLOCK_SIZE;
-				u32 total = blkSz * blkCnt;
-				if (byteOff + total <= sizeof(MockCardStorage))
-					memcpy((void*)dma, MockCardStorage + byteOff, total);
+				StartTransfer(arg, false);
 				r0 = 0x00000900U;
 				break;
-			}
 			case SD_CMD_WRITE_SINGLE_BLOCK:
 			case SD_CMD_WRITE_MULTI_BLOCK:
-			{
-				u32 dma = SdiRead32(SDHC_REG_DMA_ADDR);
-				u32 blkSz = SdiRead16(SDHC_REG_BLOCK_SIZE) & 0x0FFFU;
-				u32 blkCnt = SdiRead16(SDHC_REG_BLOCK_COUNT);
-				u32 byteOff = arg * MOCK_SD_BLOCK_SIZE;
-				u32 total = blkSz * blkCnt;
-				if (byteOff + total <= sizeof(MockCardStorage))
-					memcpy(MockCardStorage + byteOff, (const void*)dma, total);
+				StartTransfer(arg, true);
 				r0 = 0x00000900U;
 				break;
-			}
 			default:
 				r0 = 0x00000900U;
 				break;
@@ -177,10 +206,7 @@ static void SimulateSdhcHardware(void)
 	SdiMockRegs[SDHC_REG_RESPONSE2 / 4] = r2;
 	SdiMockRegs[SDHC_REG_RESPONSE3 / 4] = r3;
 
-	u16 flags = SDHC_NINTR_CMD_COMPLETE;
-	if (hasData)
-		flags |= SDHC_NINTR_XFER_COMPLETE;
-	SdiMockRegs[SDHC_REG_NINTR_STATUS / 4] = flags;
+	SetStatus(SDHC_NINTR_CMD_COMPLETE);
 }
 
 s32 OSCreateMessageQueue(void* ptr UNUSED, u32 size UNUSED)
@@ -188,9 +214,18 @@ s32 OSCreateMessageQueue(void* ptr UNUSED, u32 size UNUSED)
 	return ++NextQueueId;
 }
 
+static bool IsInterruptActive(void)
+{
+	return (MockStatus & SdiRead32(SDHC_REG_NINTR_SIGNAL_EN)) != 0;
+}
+
+// The interrupt has to come from the controller, a driver that waits without one never wakes up
 s32 OSReceiveMessage(s32 queueid UNUSED, void* message, MessageQueueFlags flags UNUSED)
 {
-	SimulateSdhcHardware();
+	CHECK(IsInterruptActive());
+	if (!IsInterruptActive())
+		return IPC_EINVAL;
+
 	if (message != NULL)
 		*(void**)message = SDI_MSG_IRQ;
 	return IPC_SUCCESS;
@@ -208,7 +243,11 @@ s32 OSRegisterEventHandler(u8 device UNUSED, s32 queueid UNUSED, void* message U
 
 s32 OSClearAndEnableSDInterrupt(u8 sdio UNUSED)
 {
-	SimulateSdhcHardware();
+	// The controller goes on while the driver waits. An interrupt that is still active makes the wait end at once
+	if (IsInterruptActive())
+		MockUselessWaits++;
+	else if (MockTransferLeft != 0 && !MockIsStopped)
+		RunTransfer();
 	return IPC_SUCCESS;
 }
 
@@ -266,6 +305,12 @@ static void ResetEnv(bool cardInserted)
 	MockAppCmdPending = false;
 	MockForceError = false;
 	MockAcmd41Polls = 0;
+	MockStatus = 0;
+	MockCommandCount = 0;
+	MockDmaStops = 0;
+	MockIsStopped = false;
+	MockTransferLeft = 0;
+	MockUselessWaits = 0;
 	LastReplyResult = 0;
 	ReplyCount = 0;
 	NextQueueId = 0;
@@ -307,12 +352,6 @@ static s32 SendIoctl(u32 ioctl, void* inBuf, u32 inLen, void* outBuf, u32 outLen
 	CHECK_EQUAL(ReplyCount, before + 1);
 	return LastReplyResult;
 }
-
-// Override SdiSetClock's INTCLK_STABLE wait? Wait: SdiSetClock writes 0 then writes INTCLK_EN and polls.
-// In tests, SdiSetClock loops reading SDHC_REG_CLOCK_CTL — let's test SdiResetCard and SdiSetClock cleanly!
-// Wait: because SdiRead16 reads SdiMockRegs directly without a syscall, SdiSetClock's poll loop would spin
-// unless SdiSetClock succeeds or the hardware bit is set! Let's check: in hardware.c SdiSetClock writes
-// SDHC_REG_CLOCK_CTL = reg (without STABLE) and polls! So we should test that carefully!
 
 static void TestOpenAndHcrRegisters(void)
 {
@@ -372,6 +411,7 @@ static void TestResetStatusAndDmaBlockIo(void)
 	CHECK_EQUAL(SendIoctl(IOCTL_SDI_RESETCARD, NULL, 0, &rcaOut, 4), IPC_SUCCESS);
 	CHECK_EQUAL(rcaOut, (u32)MOCK_SD_RCA << 16);
 	CHECK_EQUAL(MockAcmd41Polls, 2);
+	CHECK_EQUAL(MockCommandCount, 8); // Every command ran once
 
 	// Status after reset: inserted + initialized + SDHC
 	CHECK_EQUAL(SendIoctl(IOCTL_SDI_GETSTATUS, NULL, 0, &status, 4), IPC_SUCCESS);
@@ -463,9 +503,67 @@ static void TestResetStatusAndDmaBlockIo(void)
 	CHECK_EQUAL(SendIoctl(IOCTL_SDI_SENDCMD, &cmd, sizeof(cmd), resp, sizeof(resp)), IOS_EIO);
 }
 
+static s32 TransferSectors(u8 command, u32 sector, void* data, u32 count)
+{
+	u32 resp[4] ALIGNED(32);
+	SdiCommandRequest cmd;
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.Command = command;
+	cmd.CommandType = SDI_CMDTYPE_ADTC;
+	cmd.ResponseType = SDI_RESPONSE_R1;
+	cmd.Argument = sector;
+	cmd.BlockCount = count;
+	cmd.BlockSize = MOCK_SD_BLOCK_SIZE;
+	cmd.IsDma = 1;
+	return SdiSendCommand(&State, &cmd, data, count * MOCK_SD_BLOCK_SIZE, resp);
+}
+
+// The mode of a new command must not start the previous command again: that would write a sector twice
+static void TestEveryCommandRunsOnce(void)
+{
+	ResetEnv(true);
+	CHECK_EQUAL(SdiResetCard(&State, NULL), IPC_SUCCESS);
+
+	u8 data[MOCK_SD_BLOCK_SIZE] ALIGNED(32);
+	memset(data, 0x77, sizeof(data));
+	const u32 before = MockCommandCount;
+	CHECK_EQUAL(TransferSectors(SD_CMD_WRITE_SINGLE_BLOCK, 2, data, 1), IPC_SUCCESS);
+	CHECK_EQUAL(TransferSectors(SD_CMD_READ_SINGLE_BLOCK, 2, data, 1), IPC_SUCCESS);
+	CHECK_EQUAL(TransferSectors(SD_CMD_READ_SINGLE_BLOCK, 3, data, 1), IPC_SUCCESS);
+	CHECK_EQUAL(MockCommandCount, before + 3);
+	CHECK_BYTES(data, MockCardStorage + 3 * MOCK_SD_BLOCK_SIZE, sizeof(data));
+
+	// The end of the command must not keep waking up the driver while the data is still on its way
+	CHECK_EQUAL(MockUselessWaits, 0);
+}
+
+// The controller stops when the memory address reaches a multiple of 512 KB
+static void TestTransferAcrossDmaBoundary(void)
+{
+	static u8 area[0x80000U + 8 * MOCK_SD_BLOCK_SIZE] ALIGNED(32);
+	const u32 boundary = ((u32)area + 4 * MOCK_SD_BLOCK_SIZE + 0x7FFFFU) & ~0x7FFFFU;
+	u8* data = (u8*)(boundary - 3 * MOCK_SD_BLOCK_SIZE);
+	CHECK(data >= area && data + 5 * MOCK_SD_BLOCK_SIZE <= area + sizeof(area));
+
+	ResetEnv(true);
+	CHECK_EQUAL(SdiResetCard(&State, NULL), IPC_SUCCESS);
+	CHECK_EQUAL(TransferSectors(SD_CMD_READ_MULTIPLE_BLOCK, 6, data, 5), IPC_SUCCESS);
+	CHECK_EQUAL(MockDmaStops, 1);
+	CHECK_BYTES(data, MockCardStorage + 6 * MOCK_SD_BLOCK_SIZE, 5 * MOCK_SD_BLOCK_SIZE);
+
+	for (u32 i = 0; i < 5 * MOCK_SD_BLOCK_SIZE; i++)
+		data[i] = (u8)(i * 7);
+	CHECK_EQUAL(TransferSectors(SD_CMD_WRITE_MULTI_BLOCK, 1, data, 5), IPC_SUCCESS);
+	CHECK_EQUAL(MockDmaStops, 2);
+	CHECK_BYTES(MockCardStorage + MOCK_SD_BLOCK_SIZE, data, 5 * MOCK_SD_BLOCK_SIZE);
+	CHECK_EQUAL(MockUselessWaits, 0);
+}
+
 int main(void)
 {
 	TestOpenAndHcrRegisters();
 	TestResetStatusAndDmaBlockIo();
+	TestEveryCommandRunsOnce();
+	TestTransferAcrossDmaBoundary();
 	return TestFinish("sdi");
 }

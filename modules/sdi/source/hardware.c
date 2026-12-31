@@ -110,31 +110,36 @@ static u16 BuildCommandRegister(const SdiCommandRequest* cmd, bool hasData)
 	return reg;
 }
 
-static s32 WaitForInterruptMask(SdiState* state, u16 wantedMask)
+// Waits until all wanted interrupts were seen
+static s32 WaitForInterruptMask(SdiState* state, u32 wantedMask)
 {
-	for (u32 tries = 0; tries < 10000; tries++)
+	u32 seen = 0;
+
+	while (true)
 	{
-		u16 nintr = SdiRead16(SDHC_REG_NINTR_STATUS);
-		u16 eintr = SdiRead16(SDHC_REG_EINTR_STATUS);
-		if ((nintr & SDHC_NINTR_ERROR) || eintr != 0)
+		// The normal and the error status share one word and are cleared by writing back what was read. An
+		// interrupt that is not cleared would come back at once, instead of waiting for the next one
+		const u32 status = SdiRead32(SDHC_REG_NINTR_STATUS);
+		SdiWrite32(SDHC_REG_NINTR_STATUS, status);
+		seen |= status;
+
+		if ((status & (SDHC_NINTR_ERROR | SDHC_EINTR_MASK)) != 0)
 		{
-			SdiWrite16(SDHC_REG_EINTR_STATUS, eintr);
-			SdiWrite16(SDHC_REG_NINTR_STATUS, nintr);
 			SdiWrite8(SDHC_REG_SOFTWARE_RESET, SDHC_SWRESET_CMD | SDHC_SWRESET_DAT);
 			return IOS_EIO;
 		}
-		if ((nintr & wantedMask) == wantedMask)
-		{
-			SdiWrite16(SDHC_REG_NINTR_STATUS, wantedMask);
+		if ((seen & wantedMask) == wantedMask)
 			return IPC_SUCCESS;
-		}
+
+		// The controller stops at a DMA boundary, writing the address makes it go on
+		if (status & SDHC_NINTR_DMA_INT)
+			SdiWrite32(SDHC_REG_DMA_ADDR, SdiRead32(SDHC_REG_DMA_ADDR));
 
 		void* msg = NULL;
 		OSClearAndEnableSDInterrupt(0);
 		if (OSReceiveMessage(state->IrqQueueId, &msg, 0) < 0)
 			return IOS_EIO;
 	}
-	return IOS_EIO;
 }
 
 void SdiHardwareInit(SdiState* state)
@@ -154,7 +159,8 @@ void SdiHardwareInit(SdiState* state)
 	SdiWrite16(SDHC_REG_NINTR_STATUS_EN, 0x01FFU);
 	SdiWrite16(SDHC_REG_EINTR_STATUS_EN, 0x01FFU);
 	SdiWrite16(SDHC_REG_NINTR_SIGNAL_EN,
-	           SDHC_NINTR_CMD_COMPLETE | SDHC_NINTR_XFER_COMPLETE | SDHC_NINTR_CARD_INSERT | SDHC_NINTR_CARD_REMOVE);
+	           SDHC_NINTR_CMD_COMPLETE | SDHC_NINTR_XFER_COMPLETE | SDHC_NINTR_DMA_INT | SDHC_NINTR_CARD_INSERT |
+	               SDHC_NINTR_CARD_REMOVE);
 	SdiWrite16(SDHC_REG_EINTR_SIGNAL_EN, 0x01FFU);
 }
 
@@ -197,8 +203,7 @@ s32 SdiSendCommand(SdiState* state, const SdiCommandRequest* cmd, void* dataBuf,
 		;
 
 	// Clear stale interrupt flags
-	SdiWrite16(SDHC_REG_NINTR_STATUS, 0xFFFFU);
-	SdiWrite16(SDHC_REG_EINTR_STATUS, 0xFFFFU);
+	SdiWrite32(SDHC_REG_NINTR_STATUS, 0xFFFFFFFFU);
 
 	u16 xferMode = 0;
 	bool isRead = true;
@@ -225,10 +230,11 @@ s32 SdiSendCommand(SdiState* state, const SdiCommandRequest* cmd, void* dataBuf,
 	}
 
 	SdiWrite32(SDHC_REG_ARGUMENT, cmd->Argument);
-	SdiWrite16(SDHC_REG_TRANSFER_MODE, xferMode);
-	SdiWrite16(SDHC_REG_COMMAND, BuildCommandRegister(cmd, hasData));
+	// Both registers share one word, and every write to it starts the command it contains. Writing the mode on its
+	// own would start the previous command again
+	SdiWrite32(SDHC_REG_TRANSFER_MODE, ((u32)BuildCommandRegister(cmd, hasData) << 16) | xferMode);
 
-	u16 waitMask = hasData ? (SDHC_NINTR_CMD_COMPLETE | SDHC_NINTR_XFER_COMPLETE) : SDHC_NINTR_CMD_COMPLETE;
+	u32 waitMask = hasData ? (SDHC_NINTR_CMD_COMPLETE | SDHC_NINTR_XFER_COMPLETE) : SDHC_NINTR_CMD_COMPLETE;
 	s32 ret = WaitForInterruptMask(state, waitMask);
 
 	if (hasData)
