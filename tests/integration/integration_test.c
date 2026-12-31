@@ -132,9 +132,9 @@ void EhciMockWrite32(u32 reg, u32 val)
 	u32 off = reg - EHCI_HW_BASE;
 	if (off == 0x10)
 	{
-		if (val & EHCI_CMD_RESET)
-			val &= ~EHCI_CMD_RESET;
-		EhciMockRegs[off / 4U] = val;
+		if (val & EHCI_CMD_IAAD)
+			EhciMockRegs[0x14 / 4U] |= EHCI_STS_IAA;
+		EhciMockRegs[off / 4U] = val & ~(EHCI_CMD_RESET | EHCI_CMD_IAAD);
 		return;
 	}
 	if (off == 0x14)
@@ -198,12 +198,19 @@ static void SimulateEhci(void)
 				d.Length = sizeof(d);
 				d.DescriptorType = USB_DT_DEVICE;
 				d.USB = EhciSwap16(0x0200);
-				d.DeviceClass = USB_DEVICE_CLASS_MASS_STORAGE;
 				d.MaxPacketSize0 = 64;
 				d.VendorId = EhciSwap16(0x0781);
 				d.ProductId = EhciSwap16(0x5567);
 				d.NumberOfConfigurations = 1;
 				memcpy(buf, &d, len < sizeof(d) ? len : sizeof(d));
+			}
+			else if (setup[1] == USB_REQ_GET_DESCRIPTOR && setup[3] == USB_DT_CONFIG)
+			{
+				static const u8 configuration[] = {
+					9, USB_DT_CONFIG,    32, 0, 1, 1, 0, 0x80, 50,
+					9, USB_DT_INTERFACE, 0,  0, 2, USB_DEVICE_CLASS_MASS_STORAGE, 6, 0x50, 0,
+				};
+				memcpy(buf, configuration, len < sizeof(configuration) ? len : sizeof(configuration));
 			}
 		}
 		else if (epNum != 0 && pid == EHCI_QTD_PID_OUT && buf != NULL)
@@ -220,6 +227,7 @@ static void SimulateEhci(void)
 
 		tok &= ~(EHCI_QTD_STS_ACTIVE | (0x7FFFU << 16));
 		qtd->Token = EhciSwap32(tok);
+		work->Overlay.Token = qtd->Token;
 		qtdAddr = EhciSwap32(qtd->NextQtd);
 	}
 	EhciMockRegs[0x14 / 4U] |= EHCI_STS_INT;
@@ -507,6 +515,10 @@ s32 OSResourceReply(IpcMessage* msg UNUSED, s32 ret)
 }
 
 s32 OSCreateMessageQueue(void* ptr UNUSED, u32 size UNUSED) { return ++g_nextQueueId; }
+s32 OSCreateTimer(u32 delay UNUSED, u32 period UNUSED, const s32 qid UNUSED, void* msg UNUSED) { return 0; }
+s32 OSRestartTimer(s32 id UNUSED, u32 delay UNUSED, u32 period UNUSED) { return IPC_SUCCESS; }
+s32 OSStopTimer(s32 id UNUSED) { return IPC_SUCCESS; }
+s32 OSSendMessage(s32 qid UNUSED, void* msg UNUSED, MessageQueueFlags flags UNUSED) { return IPC_SUCCESS; }
 s32 OSRegisterResourceManager(const char* path UNUSED, const s32 qid UNUSED) { return IPC_SUCCESS; }
 s32 OSRegisterEventHandler(u8 dev UNUSED, s32 qid UNUSED, void* msg UNUSED) { return IPC_SUCCESS; }
 s32 OSClearAndEnableEvent(u32 ev) { if (ev == IRQ_EHCI) SimulateEhci(); return IPC_SUCCESS; }

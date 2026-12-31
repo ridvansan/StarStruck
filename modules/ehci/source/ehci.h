@@ -52,6 +52,7 @@ extern u8 EhciMockDmaPool[];
 #define EHCI_CMD_PSE        (1U << 4)
 #define EHCI_CMD_ASE        (1U << 5)
 #define EHCI_CMD_IAAD       (1U << 6)
+#define EHCI_CMD_ITC(n)     ((u32)(n) << 16) // Interrupts are sent every n microframes, 0 is not allowed
 
 // USBSTS / USBINTR bits
 #define EHCI_STS_INT        (1U << 0)
@@ -59,7 +60,9 @@ extern u8 EhciMockDmaPool[];
 #define EHCI_STS_PCD        (1U << 2)
 #define EHCI_STS_HSE        (1U << 4)
 #define EHCI_STS_IAA        (1U << 5)
+#define EHCI_STS_CLEARABLE  0x3FU
 #define EHCI_STS_HALTED     (1U << 12)
+#define EHCI_STS_PSS        (1U << 14)
 #define EHCI_STS_ASS        (1U << 15)
 
 // PORTSC bits
@@ -83,7 +86,7 @@ extern u8 EhciMockDmaPool[];
 
 #define EHCI_QTD_STS_ACTIVE (1U << 7)
 #define EHCI_QTD_STS_HALT   (1U << 6)
-#define EHCI_QTD_STS_ERR    0x7CU
+#define EHCI_QTD_STS_BABBLE (1U << 4)
 
 #define EHCI_QTD_PID_OUT    (0U << 8)
 #define EHCI_QTD_PID_IN     (1U << 8)
@@ -92,6 +95,39 @@ extern u8 EhciMockDmaPool[];
 #define EHCI_QTD_IOC        (1U << 15)
 #define EHCI_QTD_BYTES(n)   (((u32)(n) & 0x7FFFU) << 16)
 #define EHCI_QTD_DT         (1U << 31)
+
+// A descriptor has the addresses of 5 pages, a buffer of 16KB fits in them wherever it starts
+#define EHCI_PAGE_SIZE      0x1000U
+#define EHCI_QTD_PAGES      5
+#define EHCI_QTD_MAX_SIZE   0x4000U
+
+// Endpoint characteristics and capabilities of a queue head
+#define EHCI_QH_HIGH_SPEED      (2U << 12)
+#define EHCI_QH_TOGGLE_FROM_QTD (1U << 14)
+#define EHCI_QH_MULT(n)         ((u32)(n) << 30)
+#define EHCI_QH_SMASK(mask)     ((u32)(mask))
+
+#define EHCI_PERIODIC_FRAMES      1024
+#define EHCI_CONTROL_MAX_PACKET   64
+#define EHCI_BULK_MAX_PACKET      512
+#define EHCI_INTERRUPT_MAX_PACKET 64
+#define EHCI_MAX_ADDRESS          127
+#define USB_SETUP_SIZE            8
+
+// Descriptors are read behind the setup packet, in memory without cache
+#define EHCI_DESCRIPTOR_OFFSET 0x20
+
+// Times in microseconds, the ones for the devices come from chapter 7.1.7 of the USB 2.0 specification
+#define EHCI_MICROFRAME    125
+#define EHCI_FRAME         1000
+#define EHCI_POWER_ON_TIME 20000
+#define EHCI_DEBOUNCE_TIME 100000
+#define EHCI_RESET_TIME    50000
+#define EHCI_RESUME_TIME   20000
+#define EHCI_RECOVERY_TIME 10000
+
+// How often a bit of the controller is checked before it is assumed that it will never change
+#define EHCI_MAX_TRIES     100
 
 // EHCI Queue Element Transfer Descriptor (qTD) - 32 bytes, 32-byte aligned, little-endian fields
 typedef struct
@@ -118,6 +154,7 @@ CHECK_SIZE(EhciQh, 0x40);
 // Internal sentinels & handles
 #define EHCI_ROOT_HUB_FD 0x7FFF
 #define EHCI_MSG_IRQ     ((void*)0x00000001U)
+#define EHCI_MSG_TIMER   ((void*)0x00000002U)
 
 typedef struct
 {
@@ -129,6 +166,8 @@ typedef struct
 	u8 MaxPacket0;
 	u16 VendorId;
 	u16 ProductId;
+	u16 TogglesIn; // The next data toggle of every endpoint
+	u16 TogglesOut;
 	IpcMessage* RemovalHook;
 } EhciDevice;
 
@@ -136,8 +175,13 @@ typedef struct
 {
 	s32 QueueId;
 	s32 IrqQueueId;
+	s32 InterruptQueueId; // The one of both queues that gets the interrupt at the moment
+	s32 TimerQueueId;
+	s32 TimerId;
+	void* TimerQueueBuffer[1];
+	bool PortChange;
 	u8 PortCount;
-	u8 NextAddress;
+	u8 LastAddress;
 	EhciQh* AsyncHeadQh;
 	EhciQh* WorkQh;
 	EhciQh* IntrQh;
@@ -158,10 +202,13 @@ static inline u16 EhciSwap16(u16 v)
 
 // Hardware layer
 s32 EhciHardwareInit(EhciState* state);
+void EhciSleep(const EhciState* state, u32 microseconds);
+u32 EhciAcknowledgeStatus(EhciState* state);
+void EhciWatchPorts(EhciState* state);
 void EhciScanPorts(EhciState* state);
-s32 EhciControlTransfer(EhciState* state, u8 devAddr, u8 maxPacket, const u8 setup[8], void* data, u16 length);
-s32 EhciBulkTransfer(EhciState* state, u8 devAddr, u8 endpoint, u16 maxPacket, void* data, u16 length);
-s32 EhciInterruptTransfer(EhciState* state, u8 devAddr, u8 endpoint, u16 maxPacket, void* data, u16 length);
+s32 EhciControlTransfer(EhciState* state, EhciDevice* device, const u8 setup[8], void* data, u16 length);
+s32 EhciBulkTransfer(EhciState* state, EhciDevice* device, u8 endpoint, void* data, u16 length);
+s32 EhciInterruptTransfer(EhciState* state, EhciDevice* device, u8 endpoint, void* data, u16 length);
 s32 EhciSuspendPort(EhciState* state, u8 port);
 s32 EhciResumePort(EhciState* state, u8 port);
 u32 EhciReadHubParams(void);

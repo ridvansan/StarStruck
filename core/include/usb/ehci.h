@@ -15,7 +15,8 @@ Copyright (C) 2025	Alberto Mardegan <mardy@users.sourceforge.net>
 #include "types.h"
 
 #define EHCI_REG_BASE         0x0d040000
-#define EHCI_CHICKENBITS_INIT 0xe1800
+#define EHCI_CHICKENBITS_INIT 0xe1800 //includes the interrupts of both OHCI controllers, bits 11 and 12
+#define EHCI_CHICKENBITS_INTERRUPT 0x8000 //lets the interrupt of the EHCI controller through
 
 /* This structure is located at address 0x0d040000 and its registers are
  * documented in https://wiibrew.org/wiki/Hardware/USB_Host_Controller. 

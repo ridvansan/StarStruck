@@ -253,7 +253,7 @@ static s32 HandleIoctlv(EhciState* state, const IpcRequest* request)
 			if (length > vec[6].Length)
 				return IPC_EINVAL;
 
-			return EhciControlTransfer(state, dev->Address, dev->MaxPacket0, setup, vec[6].Data, length);
+			return EhciControlTransfer(state, dev, setup, vec[6].Data, length);
 		}
 
 		case EHCI_IOCTL_BLKMSG:
@@ -264,7 +264,7 @@ static s32 HandleIoctlv(EhciState* state, const IpcRequest* request)
 			u16 length = *(const u16*)vec[1].Data;
 			if (length > vec[2].Length)
 				return IPC_EINVAL;
-			return EhciBulkTransfer(state, dev->Address, endpoint, 512, vec[2].Data, length);
+			return EhciBulkTransfer(state, dev, endpoint, vec[2].Data, length);
 		}
 
 		case EHCI_IOCTL_INTRMSG:
@@ -275,7 +275,7 @@ static s32 HandleIoctlv(EhciState* state, const IpcRequest* request)
 			u16 length = *(const u16*)vec[1].Data;
 			if (length > vec[2].Length)
 				return IPC_EINVAL;
-			return EhciInterruptTransfer(state, dev->Address, endpoint, 64, vec[2].Data, length);
+			return EhciInterruptTransfer(state, dev, endpoint, vec[2].Data, length);
 		}
 
 		default:
@@ -283,11 +283,24 @@ static s32 HandleIoctlv(EhciState* state, const IpcRequest* request)
 	}
 }
 
+static void HandlePortChanges(EhciState* state)
+{
+	if (state->PortChange)
+		EhciScanPorts(state);
+
+	// Something changed again during the scan, the requests that came in meanwhile go first
+	if (state->PortChange)
+		OSSendMessage(state->QueueId, EHCI_MSG_IRQ, RegisteredEventHandler);
+
+	EhciWatchPorts(state);
+}
+
 s32 EhciInit(EhciState* state, void** queueBuf, u32 queueLen, void** irqQueueBuf, u32 irqQueueLen)
 {
 	memset(state, 0, sizeof(*state));
 	state->QueueId = -1;
 	state->IrqQueueId = -1;
+	state->InterruptQueueId = -1;
 
 	s32 ret = OSCreateMessageQueue(queueBuf, queueLen);
 	if (ret < 0)
@@ -299,9 +312,15 @@ s32 EhciInit(EhciState* state, void** queueBuf, u32 queueLen, void** irqQueueBuf
 		return ret;
 	state->IrqQueueId = ret;
 
-	ret = OSRegisterEventHandler(IRQ_EHCI, state->IrqQueueId, EHCI_MSG_IRQ);
+	ret = OSCreateMessageQueue(state->TimerQueueBuffer, 1);
 	if (ret < 0)
 		return ret;
+	state->TimerQueueId = ret;
+
+	ret = OSCreateTimer(0, 0, state->TimerQueueId, EHCI_MSG_TIMER);
+	if (ret < 0)
+		return ret;
+	state->TimerId = ret;
 
 	ret = EhciHardwareInit(state);
 	if (ret < 0)
@@ -312,20 +331,14 @@ s32 EhciInit(EhciState* state, void** queueBuf, u32 queueLen, void** irqQueueBuf
 	if (ret < 0)
 		return ret;
 
-	EhciScanPorts(state);
+	EhciSleep(state, EHCI_POWER_ON_TIME);
+	state->PortChange = true;
+	HandlePortChanges(state);
 	return IPC_SUCCESS;
 }
 
-void EhciProcessMessage(EhciState* state, void* rawMessage)
+static void HandleRequest(EhciState* state, IpcMessage* message)
 {
-	if (rawMessage == EHCI_MSG_IRQ)
-	{
-		EhciScanPorts(state);
-		OSClearAndEnableEvent(IRQ_EHCI);
-		return;
-	}
-
-	IpcMessage* message = (IpcMessage*)rawMessage;
 	bool isAsync = false;
 	s32 result = IPC_EINVAL;
 
@@ -350,6 +363,17 @@ void EhciProcessMessage(EhciState* state, void* rawMessage)
 
 	if (!isAsync || result < 0)
 		OSResourceReply(message, result);
+}
+
+void EhciProcessMessage(EhciState* state, void* rawMessage)
+{
+	if (rawMessage == EHCI_MSG_IRQ)
+		EhciAcknowledgeStatus(state);
+	else
+		HandleRequest(state, (IpcMessage*)rawMessage);
+
+	// A transfer can notice a change as well
+	HandlePortChanges(state);
 }
 
 #ifndef EHCI_TEST_BUILD
