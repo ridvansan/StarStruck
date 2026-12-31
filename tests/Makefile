@@ -17,8 +17,9 @@ CRYPTO := $(KERNEL)/crypto
 CURVE  := $(CRYPTO)/ellipticCurve
 ES     := $(ROOT)/modules/es/source
 OH1    := $(ROOT)/modules/oh1/source
+STM    := $(ROOT)/modules/stm/source
 
-TESTS := bigint ecdsa rsa sha iosc hardware es_syscalls launch_module es oh1
+TESTS := bigint ecdsa rsa sha iosc hardware es_syscalls launch_module es oh1 stm
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -55,8 +56,11 @@ oh1_SOURCES := $(wildcard oh1/*.c) runtime/switch_stack.s runtime/test_heap.c $(
 oh1_PARTS   := start transfers ports hotplug devices descriptors memory interruptions
 oh1_CFLAGS  := -iquote $(OH1)
 
+stm_SOURCES := stm/stm_test.c $(STM)/stm.c $(STM)/hardware.c $(ROOT)/core/source/ios/printk.c
+stm_CFLAGS  := -iquote $(STM) -DSTM_TEST_BUILD
+
 TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
-HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 $(ES) $(OH1) $(KERNEL) $(ROOT)/core/include -name '*.h')
+HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm $(ES) $(OH1) $(STM) $(KERNEL) $(ROOT)/core/include -name '*.h')
 
 # These are split into parts, so that make -j can run them at the same time
 ES_TESTS  := $(addprefix es_,$(es_PARTS))
