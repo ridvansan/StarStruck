@@ -22,6 +22,8 @@
 #define DI_RESULT_TIMEOUT             0x10
 #define DI_RESULT_SECURITY            0x20
 #define DI_RESULT_INVALID             0x20
+#define DI_RESULT_VERIFY_ERROR        0x40 // ES did not accept the partition
+#define DI_RESULT_BAD_ARGUMENT        0x80
 
 // /dev/di cover status values returned by IOCTL_DI_GETCOVERSTATUS
 #define DI_COVER_STATUS_OPEN          0x01U
@@ -33,8 +35,8 @@
 #define IOCTL_DI_READ                 0x71U
 #define IOCTL_DI_WAITFORCOVERCLOSE    0x79U
 #define IOCTL_DI_GETCOVERREG          0x7AU
-#define IOCTL_DI_NOTIFYRESET          0x7BU
-#define IOCTL_DI_SETSPINUPFLAG        0x7EU
+#define IOCTL_DI_NOTIFYRESET          0x7EU
+#define IOCTL_DI_MASKCOVERINT         0x85U
 #define IOCTL_DI_CLEARCOVERINT        0x86U
 #define IOCTL_DI_GETCOVERSTATUS       0x88U
 #define IOCTL_DI_UNMASKCOVERINT       0x89U

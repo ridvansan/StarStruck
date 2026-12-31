@@ -28,10 +28,15 @@ static inline void DiRegWrite(u32 reg, u32 val)
 }
 #endif
 
+// Clears pending status interrupts and enables the ones for the end of a transfer and for errors
+void DiResetStatus(void)
+{
+	DiRegWrite(DI_REG_SR, DISR_BRKINT | DISR_TCINT | DISR_DEINT | DISR_TCINTMASK | DISR_DEINTMASK);
+}
+
 void DiHardwareInit(DiState* state)
 {
-	// Clear pending status/cover interrupts and enable TC + DE interrupt masks
-	DiRegWrite(DI_REG_SR, DISR_BRKINT | DISR_TCINT | DISR_DEINT | DISR_TCINTMASK | DISR_DEINTMASK);
+	DiResetStatus();
 	DiRegWrite(DI_REG_CVR, DICVR_CVRINT);
 
 	// Ensure DI is out of reset and spinup flag matches default
@@ -57,6 +62,12 @@ void DiClearCoverInterrupt(void)
 	DiRegWrite(DI_REG_CVR, (cvr & DICVR_CVRINTMASK) | DICVR_CVRINT);
 }
 
+void DiMaskCoverInterrupt(void)
+{
+	u32 cvr = read32(DI_REG_CVR);
+	DiRegWrite(DI_REG_CVR, cvr & ~(DICVR_CVRINT | DICVR_CVRINTMASK));
+}
+
 void DiUnmaskCoverInterrupt(void)
 {
 	u32 cvr = read32(DI_REG_CVR);
@@ -65,20 +76,28 @@ void DiUnmaskCoverInterrupt(void)
 
 void DiResetDrive(DiState* state, bool spinup)
 {
+	const bool isCoverUnmasked = (read32(DI_REG_CVR) & DICVR_CVRINTMASK) != 0;
+
 	state->SpinupEnabled = spinup;
-	state->PartitionOpen = false;
-	state->PartitionEncrypted = false;
-	state->PartitionOffset = 0;
-	state->DataOffset = 0;
-	state->DataSize = 0;
 	state->LastError = 0;
 
+	// The cover interrupt is of no use while the drive is in reset
+	DiMaskCoverInterrupt();
 	OSSetDiSpinup(spinup);
-	OSAssertDiReset();
+
+	// Somebody else can have left the drive in reset, then it was long enough
+	if (!OSIsDiResetAsserted())
+	{
+		OSAssertDiReset();
+		const u32 start = OSGetTimerValue();
+		while (OSGetTimerValue() - start < DI_RESET_TICKS)
+			;
+	}
 	OSDeassertDiReset();
 
-	// Re-arm DI status masks after hardware reset
-	DiRegWrite(DI_REG_SR, DISR_BRKINT | DISR_TCINT | DISR_DEINT | DISR_TCINTMASK | DISR_DEINTMASK);
+	DiResetStatus();
+	if (isCoverUnmasked)
+		DiUnmaskCoverInterrupt();
 }
 
 s32 DiWaitForTransfer(DiState* state)

@@ -71,7 +71,15 @@ extern u32 DiMockRegs[];
 #define DI_TICKET_BUF_SIZE 0x2C0U
 #define DI_MAX_TMD_SIZE    0x1000U
 #define DI_MAX_CERT_SIZE   0x1000U
-#define DI_H3_CACHE_SIZE   0x800U
+
+// The hash table of a partition does not fit in the memory of the module, it is used in parts
+#define DI_H3_TABLE_SIZE   0x18000U
+#define DI_H3_WINDOW_SIZE  0x7800U // Whole hashes, and whole blocks for the hash engine
+#define DI_H3_WINDOWS      4U
+#define DI_H3_NO_WINDOW    0xFFFFFFFFU
+
+// 12 microseconds, rounded up to whole ticks of the timer (243 MHz / 128)
+#define DI_RESET_TICKS     24U
 
 // Internal message sentinels
 #define DI_MSG_IRQ         ((void*)0x00000001U)
@@ -85,7 +93,6 @@ typedef struct
 	s32 IrqQueueId;
 	bool SpinupEnabled;
 	bool PartitionOpen;
-	bool PartitionEncrypted;
 	bool ClusterCacheValid;
 	u32 CachedClusterIndex;
 	u64 PartitionOffset;
@@ -93,8 +100,8 @@ typedef struct
 	u64 DataOffset;
 	u64 DataSize;
 	u32 TitleKeyHandle;
-	u32 H3CacheBaseByte;
-	FinalShaHash H3TableHash;
+	u32 H3CachedWindow;
+	FinalShaHash H3WindowHashes[DI_H3_WINDOWS]; // Of the table that ES confirmed
 	IpcMessage* CoverCloseWaitMsg;
 	u32 LastError;
 } DiState;
@@ -106,7 +113,9 @@ s32 DiExecuteImmediate(DiState* state, u32 cmd0, u32 cmd1, u32 cmd2, u32* immOut
 s32 DiExecuteDmaRead(DiState* state, u32 cmd0, u32 cmd1, u32 cmd2, void* dst, u32 length);
 u32 DiReadCoverRegister(void);
 u32 DiReadStatusRegister(void);
+void DiResetStatus(void);
 void DiClearCoverInterrupt(void);
+void DiMaskCoverInterrupt(void);
 void DiUnmaskCoverInterrupt(void);
 void DiResetDrive(DiState* state, bool spinup);
 
