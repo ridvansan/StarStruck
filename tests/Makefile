@@ -23,8 +23,11 @@ SDI    := $(ROOT)/modules/sdi/source
 NCD    := $(ROOT)/modules/ncd/source
 KD     := $(ROOT)/modules/kd/source
 EHCI   := $(ROOT)/modules/ehci/source
+USBV5  := $(ROOT)/modules/usbv5/source
+SO     := $(ROOT)/modules/so/source
+SSL    := $(ROOT)/modules/ssl/source
 
-TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh0 oh1 ehci stm di sdi ncd kd
+TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh0 oh1 ehci usbv5 stm di sdi ncd kd so ssl
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -88,8 +91,17 @@ kd_CFLAGS   := -iquote $(KD) -DKD_TEST_BUILD
 ehci_SOURCES := ehci/ehci_test.c $(EHCI)/ehci.c $(EHCI)/hardware.c $(ROOT)/core/source/ios/printk.c
 ehci_CFLAGS  := -iquote $(EHCI) -DEHCI_TEST_BUILD
 
+usbv5_SOURCES := usbv5/usbv5_test.c $(USBV5)/usbv5.c $(ROOT)/core/source/ios/printk.c
+usbv5_CFLAGS  := -iquote $(USBV5) -DUSBV5_TEST_BUILD
+
+so_SOURCES := so/so_test.c $(SO)/so.c $(ROOT)/core/source/ios/printk.c
+so_CFLAGS  := -iquote $(SO) -DSO_TEST_BUILD
+
+ssl_SOURCES := ssl/ssl_test.c $(SSL)/ssl.c $(ROOT)/core/source/ios/printk.c
+ssl_CFLAGS  := -iquote $(SSL) -DSSL_TEST_BUILD
+
 TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
-HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm di sdi ncd kd ehci $(ES) $(OH1) $(STM) $(DI) $(SDI) $(NCD) $(KD) $(EHCI) $(KERNEL) $(ROOT)/core/include -name '*.h')
+HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm di sdi ncd kd ehci usbv5 so ssl $(ES) $(OH1) $(STM) $(DI) $(SDI) $(NCD) $(KD) $(EHCI) $(USBV5) $(SO) $(SSL) $(KERNEL) $(ROOT)/core/include -name '*.h')
 
 # These are split into parts, so that make -j can run them at the same time
 ES_TESTS  := $(addprefix es_,$(es_PARTS))

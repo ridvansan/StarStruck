@@ -1,9 +1,9 @@
 
 PHDRS
 {
-	__ModuleName___ro			PT_LOAD FLAGS((__PROCESSID__ << 0x14) + 0x00000005) /* Read | Execute */;
-	__ModuleName___data			PT_LOAD FLAGS((__PROCESSID__ << 0x14) + 0x00000006) /* Read | Write */;
-	__ModuleName___bss			PT_LOAD FLAGS((__PROCESSID__ << 0x14) + 0x00000006) /* Read */;
+	__ModuleName___ro			PT_LOAD FLAGS((__MMUDOMAIN__ << 0x14) + 0x00000005) /* Read | Execute */;
+	__ModuleName___data			PT_LOAD FLAGS((__MMUDOMAIN__ << 0x14) + 0x00000006) /* Read | Write */;
+	__ModuleName___bss			PT_LOAD FLAGS((__MMUDOMAIN__ << 0x14) + 0x00000006) /* Read */;
 }
 
 SECTIONS

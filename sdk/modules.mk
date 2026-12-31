@@ -93,6 +93,7 @@ $(OUTPUTPATH)/$(TARGET)_module.ld: $(OUTPUT_STRIPPED)
 		sed 's/__PHYSADDR__/$(PHYSADDR)/g' | \
 		sed 's/__VIRTADDR__/$(VIRTUALADDR)/g' | \
 		sed 's/__PROCESSID__/$(PROCESSID)/g' | \
+		sed 's/__MMUDOMAIN__/$(if $(MMUDOMAIN),$(MMUDOMAIN),$(PROCESSID))/g' | \
 		sed 's/__BSS_SIZE__/$(shell printf "%d" $(shell readelf -l $(OUTPUT_STRIPPED) | grep LOAD | tail -1 | tr -s ' ' | cut -d ' ' -f 7))/g' | \
 		sed 's/__ModuleName__/$(TARGET)/g' > $(OUTPUTPATH)/$(TARGET)_module.ld
 #---------------------------------------------------------------------------------

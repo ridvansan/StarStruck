@@ -29,9 +29,11 @@
 #define IOCTL_SDI_GETSTATUS     0x0B
 #define IOCTL_SDI_GETOCR        0x0C
 
-#define IOCTL_USBV0_GETHUBSTATUS 0x05
+#define IOCTL_USBV0_GETHUBSTATUS  0x05
+#define IOCTL_USBV5_GETVERSION    0x00
 #define IOCTLV_NCD_GETWIRELESSMAC 0x08
-#define IOCTL_KD_GET_UTC_TIME    0x14
+#define IOCTL_KD_GET_UTC_TIME     0x14
+#define IOCTL_SO_GETHOSTID        0x10
 
 static void* xfb = NULL;
 static GXRModeObj* vmode = NULL;
@@ -57,7 +59,7 @@ static s32 stm_ioctl_u32(s32 fd, u32 ioctl, u32 inVal, u32* outVal)
 
 static void run_starstruck_hardware_tests(void)
 {
-	printf("\n=== StarStruck 10-Module Hardware Test ===\n");
+	printf("\n=== StarStruck 13-Module Hardware Test ===\n");
 
 	// Stage 1: Open /dev/stm/immediate & check version + blue slot LED
 	s32 stmFd = -1;
@@ -204,6 +206,26 @@ static void run_starstruck_hardware_tests(void)
 		printf("      KD TIME -> ret=%d status=%d\n", kdRet, (s32)kdOut[0]);
 		IOS_Close(kdFd);
 	}
+	s32 venFd = IOS_Open("/dev/usb/ven", 0);
+	s32 soFd = IOS_Open("/dev/net/ip/top", 0);
+	s32 sslFd = IOS_Open("/dev/net/ssl", 0);
+	u32 venVer[8] ATTRIBUTE_ALIGN(32) = { 0 };
+	if (venFd >= 0)
+	{
+		DCFlushRange(venVer, sizeof(venVer));
+		IOS_Ioctl(venFd, IOCTL_USBV5_GETVERSION, NULL, 0, venVer, sizeof(venVer));
+		DCInvalidateRange(venVer, sizeof(venVer));
+		IOS_Close(venFd);
+	}
+	s32 hostId = 0;
+	if (soFd >= 0)
+	{
+		hostId = IOS_Ioctl(soFd, IOCTL_SO_GETHOSTID, NULL, 0, NULL, 0);
+		IOS_Close(soFd);
+	}
+	if (sslFd >= 0)
+		IOS_Close(sslFd);
+	printf("      USBv5=0x%X | SO hostId=0x%08X | SSL fd=%d\n", venVer[0], (u32)hostId, sslFd);
 
 	// Stage 6: Start WPAD under StarStruck OH1 and control STM live with Wiimote
 	printf("[6/6] Starting WPAD_Init() under StarStruck OH1...\n");
@@ -300,8 +322,8 @@ int main(int argc, char** argv)
 	WPAD_Init();
 	PAD_Init();
 
-	printf("StarStruck 10-Module Loader (FS+ES+OH0+OH1+EHC+STM+DI+SDI+NCD+KD)\n");
-	printf("-----------------------------------------------------------------\n");
+	printf("StarStruck 13-Module Loader (IOS58 Core + USB + Net + SSL)\n");
+	printf("----------------------------------------------------------\n");
 	if (read32(0x0d800064) != 0xFFFFFFFF)
 	{
 		printf("ERROR: AHB Access Disabled (enable <ahb_access/> in meta.xml)\n");
@@ -310,7 +332,7 @@ int main(int argc, char** argv)
 	}
 
 	printf("AHB Access: ENABLED\n");
-	printf("Press [A] on Wiimote to boot StarStruck (10 IOS Modules)\n");
+	printf("Press [A] on Wiimote to boot StarStruck (13 IOS Modules)\n");
 	printf("Press [HOME] to return to Homebrew Channel\n\n");
 	write16(0x0d8b420a, 0);
 
