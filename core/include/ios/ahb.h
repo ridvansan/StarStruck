@@ -20,8 +20,9 @@ typedef enum
 	AHB_NAND = 3,
 	AHB_AES = 4,
 	AHB_SHA1 = 5,
-	AHB_UNKN6 = 6, //Unknown
-	AHB_UNKN7 = 7, //Unknown
+	AHB_UNKN6 = 6, //EHCI
+	AHB_EHCI = 6,
+	AHB_UNKN7 = 7, //OHCI0
 	AHB_UNKN8 = 8, //Unknown
 	AHB_SDHC = 9,
 	AHB_UNKN10 = 0x0A, //Unknown

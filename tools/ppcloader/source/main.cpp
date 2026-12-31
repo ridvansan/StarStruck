@@ -30,6 +30,8 @@
 #define IOCTL_SDI_GETOCR        0x0C
 
 #define IOCTL_USBV0_GETHUBSTATUS 0x05
+#define IOCTLV_NCD_GETWIRELESSMAC 0x08
+#define IOCTL_KD_GET_UTC_TIME    0x14
 
 static void* xfb = NULL;
 static GXRModeObj* vmode = NULL;
@@ -55,7 +57,7 @@ static s32 stm_ioctl_u32(s32 fd, u32 ioctl, u32 inVal, u32* outVal)
 
 static void run_starstruck_hardware_tests(void)
 {
-	printf("\n=== StarStruck STM + DI + SDI + OH0 + OH1 Hardware Test ===\n");
+	printf("\n=== StarStruck 10-Module Hardware Test ===\n");
 
 	// Stage 1: Open /dev/stm/immediate & check version + blue slot LED
 	s32 stmFd = -1;
@@ -150,18 +152,57 @@ static void run_starstruck_hardware_tests(void)
 		IOS_Close(sdiFd);
 	}
 
-	// Stage 5: Probe /dev/usb/oh0 (External USB 1.1 Root Hub)
+	// Stage 5: Probe /dev/usb/oh0 & /dev/usb/ehc (USB 1.1 & USB 2.0 Root Hubs)
 	s32 oh0Fd = IOS_Open("/dev/usb/oh0", 0);
-	printf("[5/6] IOS_Open(\"/dev/usb/oh0\") -> %d\n", oh0Fd);
+	s32 ehcFd = IOS_Open("/dev/usb/ehc", 0);
+	printf("[5/6] IOS_Open(oh0)=%d | IOS_Open(ehc)=%d\n", oh0Fd, ehcFd);
 	if (oh0Fd >= 0)
 	{
 		u32 hubStatus[8] ATTRIBUTE_ALIGN(32) = { 0 };
 		DCFlushRange(hubStatus, sizeof(u32));
 		s32 hubRet = IOS_Ioctl(oh0Fd, IOCTL_USBV0_GETHUBSTATUS, NULL, 0, hubStatus, sizeof(u32));
 		DCInvalidateRange(hubStatus, sizeof(u32));
-		printf("      OH0 GETHUBSTATUS -> ret=%d rhDescA=0x%08X (ports=%u)\n",
-		       hubRet, hubStatus[0], hubStatus[0] & 0xFF);
+		printf("      OH0 GETHUBSTATUS -> ret=%d ports=%u\n", hubRet, hubStatus[0] & 0xFF);
 		IOS_Close(oh0Fd);
+	}
+	if (ehcFd >= 0)
+	{
+		u32 hubStatus[8] ATTRIBUTE_ALIGN(32) = { 0 };
+		DCFlushRange(hubStatus, sizeof(u32));
+		s32 hubRet = IOS_Ioctl(ehcFd, IOCTL_USBV0_GETHUBSTATUS, NULL, 0, hubStatus, sizeof(u32));
+		DCInvalidateRange(hubStatus, sizeof(u32));
+		printf("      EHC GETHUBSTATUS -> ret=%d ports=%u\n", hubRet, hubStatus[0] & 0x0F);
+		IOS_Close(ehcFd);
+	}
+
+	// Quick NCD MAC & KD Time check
+	s32 ncdFd = IOS_Open("/dev/net/ncd/manage", 0);
+	if (ncdFd >= 0)
+	{
+		u8 ncdSt[32] ATTRIBUTE_ALIGN(32) = { 0 };
+		u8 mac[32] ATTRIBUTE_ALIGN(32) = { 0 };
+		ioctlv vecs[2] ATTRIBUTE_ALIGN(32);
+		vecs[0].data = ncdSt;
+		vecs[0].len = sizeof(ncdSt);
+		vecs[1].data = mac;
+		vecs[1].len = 6;
+		DCFlushRange(ncdSt, sizeof(ncdSt));
+		DCFlushRange(mac, sizeof(mac));
+		s32 macRet = IOS_Ioctlv(ncdFd, IOCTLV_NCD_GETWIRELESSMAC, 0, 2, vecs);
+		DCInvalidateRange(mac, sizeof(mac));
+		printf("      NCD MAC -> ret=%d %02X:%02X:%02X:%02X:%02X:%02X\n",
+		       macRet, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+		IOS_Close(ncdFd);
+	}
+	s32 kdFd = IOS_Open("/dev/net/kd/time", 0);
+	if (kdFd >= 0)
+	{
+		u32 kdOut[8] ATTRIBUTE_ALIGN(32) = { 0 };
+		DCFlushRange(kdOut, sizeof(kdOut));
+		s32 kdRet = IOS_Ioctl(kdFd, IOCTL_KD_GET_UTC_TIME, NULL, 0, kdOut, 12);
+		DCInvalidateRange(kdOut, sizeof(kdOut));
+		printf("      KD TIME -> ret=%d status=%d\n", kdRet, (s32)kdOut[0]);
+		IOS_Close(kdFd);
 	}
 
 	// Stage 6: Start WPAD under StarStruck OH1 and control STM live with Wiimote
@@ -259,8 +300,8 @@ int main(int argc, char** argv)
 	WPAD_Init();
 	PAD_Init();
 
-	printf("StarStruck STM + DI + SDI + OH0 + OH1 Loader\n");
-	printf("--------------------------------------------\n");
+	printf("StarStruck 10-Module Loader (FS+ES+OH0+OH1+EHC+STM+DI+SDI+NCD+KD)\n");
+	printf("-----------------------------------------------------------------\n");
 	if (read32(0x0d800064) != 0xFFFFFFFF)
 	{
 		printf("ERROR: AHB Access Disabled (enable <ahb_access/> in meta.xml)\n");
@@ -269,7 +310,7 @@ int main(int argc, char** argv)
 	}
 
 	printf("AHB Access: ENABLED\n");
-	printf("Press [A] on Wiimote to boot StarStruck (FS+ES+OH0+OH1+STM+DI+SDI)\n");
+	printf("Press [A] on Wiimote to boot StarStruck (10 IOS Modules)\n");
 	printf("Press [HOME] to return to Homebrew Channel\n\n");
 	write16(0x0d8b420a, 0);
 

@@ -20,8 +20,11 @@ OH1    := $(ROOT)/modules/oh1/source
 STM    := $(ROOT)/modules/stm/source
 DI     := $(ROOT)/modules/di/source
 SDI    := $(ROOT)/modules/sdi/source
+NCD    := $(ROOT)/modules/ncd/source
+KD     := $(ROOT)/modules/kd/source
+EHCI   := $(ROOT)/modules/ehci/source
 
-TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh0 oh1 stm di sdi
+TESTS := bigint ecdsa rsa sha iosc hardware irq es_syscalls launch_module es oh0 oh1 ehci stm di sdi ncd kd
 
 RUNTIME := runtime/start.s runtime/test.c $(addprefix $(ROOT)/core/source/,string.c vsprintf.c ios/processor.c)
 ECC     := $(CRYPTO)/bigint.c $(CRYPTO)/iosc_ecdsa.c $(CRYPTO)/iosc_sect233r1.c $(wildcard $(CURVE)/*.c)
@@ -76,8 +79,17 @@ di_CFLAGS  := -iquote $(DI) -DDI_TEST_BUILD
 sdi_SOURCES := sdi/sdi_test.c $(SDI)/sdi.c $(SDI)/hardware.c $(ROOT)/core/source/ios/printk.c
 sdi_CFLAGS  := -iquote $(SDI) -DSDI_TEST_BUILD
 
+ncd_SOURCES := ncd/ncd_test.c $(NCD)/ncd.c $(ROOT)/core/source/ios/printk.c
+ncd_CFLAGS  := -iquote $(NCD) -DNCD_TEST_BUILD
+
+kd_SOURCES  := kd/kd_test.c $(KD)/kd.c $(ROOT)/core/source/ios/printk.c
+kd_CFLAGS   := -iquote $(KD) -DKD_TEST_BUILD
+
+ehci_SOURCES := ehci/ehci_test.c $(EHCI)/ehci.c $(EHCI)/hardware.c $(ROOT)/core/source/ios/printk.c
+ehci_CFLAGS  := -iquote $(EHCI) -DEHCI_TEST_BUILD
+
 TEST_CFLAGS := $(CFLAGS) -I $(ROOT)/core/include -iquote $(KERNEL) -iquote . -I $(BUILD) -Werror
-HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm di sdi $(ES) $(OH1) $(STM) $(DI) $(SDI) $(KERNEL) $(ROOT)/core/include -name '*.h')
+HEADERS     := $(wildcard runtime/*.h) $(shell find es oh1 stm di sdi ncd kd ehci $(ES) $(OH1) $(STM) $(DI) $(SDI) $(NCD) $(KD) $(EHCI) $(KERNEL) $(ROOT)/core/include -name '*.h')
 
 # These are split into parts, so that make -j can run them at the same time
 ES_TESTS  := $(addprefix es_,$(es_PARTS))
