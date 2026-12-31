@@ -17,6 +17,10 @@
 #define KD_FD_REQUEST 1
 #define KD_FD_TIME    2
 
+// The timer of the hardware starts again after 37 minutes, the clock has to be updated more often than that
+#define KD_CLOCK_PERIOD (10U * 60U * 1000000U)
+#define KD_MSG_CLOCK    ((void*)0x00000001U)
+
 typedef struct
 {
 	s32 QueueId;
@@ -36,4 +40,4 @@ typedef struct
 } KdState;
 
 s32 KdInit(KdState* state, void** queueBuf, u32 queueLen);
-void KdProcessMessage(KdState* state, IpcMessage* message);
+void KdProcessMessage(KdState* state, void* rawMessage);

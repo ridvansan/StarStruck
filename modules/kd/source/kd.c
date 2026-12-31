@@ -51,11 +51,14 @@ static u32 ReadU32(const void* src, u32 offset)
 	return value;
 }
 
-static u64 ComputeCurrentUtc(const KdState* state)
+// Moves the start of the clock to the last whole second and returns it
+static u64 UpdateUtc(KdState* state)
 {
-	u32 nowTicks = OSGetTimerValue();
-	u32 elapsedTicks = nowTicks - state->UtcBaseTimerTick;
-	return state->UtcBaseSeconds + (u64)(elapsedTicks / KD_TIMER_TICKS_PER_SEC);
+	const u32 seconds = (OSGetTimerValue() - state->UtcBaseTimerTick) / KD_TIMER_TICKS_PER_SEC;
+
+	state->UtcBaseSeconds += seconds;
+	state->UtcBaseTimerTick += seconds * KD_TIMER_TICKS_PER_SEC;
+	return state->UtcBaseSeconds;
 }
 
 static s32 HandleOpen(const IpcRequest* request)
@@ -103,7 +106,7 @@ static s32 HandleTimeIoctl(KdState* state, const IoctlMessage* ioctl)
 			}
 
 			WriteS32(out, 0, KD_OK);
-			WriteU64(out, 4, ComputeCurrentUtc(state));
+			WriteU64(out, 4, UpdateUtc(state));
 			OSDCFlushRange(out, outLen);
 			return IPC_SUCCESS;
 		}
@@ -307,6 +310,10 @@ s32 KdInit(KdState* state, void** queueBuf, u32 queueLen)
 		return ret;
 	state->QueueId = ret;
 
+	ret = OSCreateTimer(KD_CLOCK_PERIOD, KD_CLOCK_PERIOD, state->QueueId, KD_MSG_CLOCK);
+	if (ret < 0)
+		return ret;
+
 	ret = OSRegisterResourceManager(KD_REQUEST_PATH, state->QueueId);
 	if (ret < 0)
 		return ret;
@@ -318,8 +325,15 @@ s32 KdInit(KdState* state, void** queueBuf, u32 queueLen)
 	return IPC_SUCCESS;
 }
 
-void KdProcessMessage(KdState* state, IpcMessage* message)
+void KdProcessMessage(KdState* state, void* rawMessage)
 {
+	if (rawMessage == KD_MSG_CLOCK)
+	{
+		UpdateUtc(state);
+		return;
+	}
+
+	IpcMessage* message = (IpcMessage*)rawMessage;
 	s32 result = IPC_EINVAL;
 	switch (message->Request.Command)
 	{
@@ -354,7 +368,7 @@ int main(void)
 
 	while (true)
 	{
-		IpcMessage* message = NULL;
+		void* message = NULL;
 		ret = OSReceiveMessage(_kdState.QueueId, &message, 0);
 		if (ret < 0 || message == NULL)
 			continue;

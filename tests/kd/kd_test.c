@@ -21,6 +21,7 @@
 // ---- Mock IOS syscalls ----
 
 static u32 MockTimerTicks;
+static u32 MockTimerPeriod;
 static u32 MockNgId;
 static u32 RegisteredDevices;
 static s32 LastReplyResult;
@@ -30,6 +31,15 @@ static s32 NextQueueId;
 u32 OSGetTimerValue(void)
 {
 	return MockTimerTicks;
+}
+
+s32 OSCreateTimer(u32 delayUs, u32 periodUs, const s32 queueid, void* message)
+{
+	CHECK_EQUAL(delayUs, periodUs);
+	CHECK_EQUAL(queueid, 1);
+	CHECK(message == KD_MSG_CLOCK);
+	MockTimerPeriod = periodUs;
+	return 3;
 }
 
 s32 OSGetIOSCData(u32 keyHandle, u32* value)
@@ -175,6 +185,49 @@ static void TestKdTimeLifecycle(void)
 	CHECK_EQUAL(SendIoctl(KD_FD_TIME, IOCTL_KD_UNDEF_16, NULL, 0, outBuf, 4), KD_ERR_UNSUPPORTED);
 }
 
+static u32 GetUtc(void)
+{
+	u8 outBuf[12] ALIGNED(32);
+	u64 utc = 0;
+
+	CHECK_EQUAL(SendIoctl(KD_FD_TIME, IOCTL_KD_GET_UTC_TIME, NULL, 0, outBuf, sizeof(outBuf)), IPC_SUCCESS);
+	memcpy(&utc, outBuf + 4, sizeof(utc));
+	return (u32)utc;
+}
+
+// The timer of the hardware has 32 bits, that is less than 38 minutes
+static void TestClockKeepsRunning(void)
+{
+	ResetEnv();
+	u8 outBuf[4] ALIGNED(32);
+	u8 inBuf[12] ALIGNED(32) = { 0 };
+	const u64 start = 0x65000000ULL;
+
+	MockTimerTicks = 0xFFFFFF00U;
+	memcpy(inBuf, &start, sizeof(start));
+	CHECK_EQUAL(SendIoctl(KD_FD_TIME, IOCTL_KD_SET_UTC_TIME, inBuf, sizeof(inBuf), outBuf, 4), IPC_SUCCESS);
+
+	// Nobody asks for the time for a day
+	const u32 period = MockTimerPeriod / 1000000U;
+	CHECK(period != 0 && period < 37U * 60U);
+	for (u32 seconds = 0; seconds < 24U * 60U * 60U; seconds += period)
+	{
+		MockTimerTicks += period * KD_TIMER_TICKS_PER_SEC;
+		const u32 replies = ReplyCount;
+		KdProcessMessage(&State, KD_MSG_CLOCK);
+		CHECK_EQUAL(ReplyCount, replies);
+	}
+	CHECK_EQUAL(GetUtc(), (u32)start + 24U * 60U * 60U);
+
+	// Parts of a second are not lost when the time is requested often
+	for (u32 i = 0; i < 100; i++)
+	{
+		MockTimerTicks += KD_TIMER_TICKS_PER_SEC / 4U + 1U;
+		GetUtc();
+	}
+	CHECK_EQUAL(GetUtc(), (u32)start + 24U * 60U * 60U + 25U);
+}
+
 static void TestKdRequestOperations(void)
 {
 	ResetEnv();
@@ -230,6 +283,7 @@ int main(void)
 {
 	TestOpenClose();
 	TestKdTimeLifecycle();
+	TestClockKeepsRunning();
 	TestKdRequestOperations();
 	return TestFinish("kd");
 }
