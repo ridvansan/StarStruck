@@ -18,4 +18,5 @@ Building & testing
 ===
 
 `make` builds everything with devkitARM and devkitPPC. The result starts HBC, with `make CHAINLOAD=0` StarStruck keeps running and ES starts the system.  
+The network modules (NCD, KD, SO, SSL, WL and WD) are not finished, the kernel only contains them with `make PLACEHOLDERS=1`.  
 `make -C tests` runs the tests of the kernel and the modules on the build machine, that also needs a C compiler and Python 3.  

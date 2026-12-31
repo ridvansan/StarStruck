@@ -24,7 +24,15 @@ BUILD			:= build
 SOURCES			:= $(shell find source -type d 2>/dev/null)
 INCLUDES		:= source
 DATA			:=
-MODULES			:= fs es oh0 oh1 ehci usbv5 stm di sdi ncd kd so ssl wl wd usbeth
+MODULES			:= fs es oh0 oh1 ehci usbv5 stm di sdi usbeth
+
+#the network modules answer their clients, but there is no real network behind them yet.
+#a module of an IOS on the nand is skipped when its process is already running, so they would only be in the way.
+#set PLACEHOLDERS=1 to add them to the kernel anyway.
+PLACEHOLDERS ?= 0
+ifeq ($(PLACEHOLDERS),1)
+MODULES			+= ncd kd so ssl wl wd
+endif
 
 #---------------------------------------------------------------------------------
 # options for code generation
