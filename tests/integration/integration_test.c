@@ -125,6 +125,7 @@ static u8 g_wlCccr[0x20];
 static u8 g_wlFn1[0x20];
 static u8 g_wlFifo[128];
 static u32 g_wlFifoLen;
+static u32 g_wlStatus;
 
 void EhciMockWrite32(u32 reg, u32 val)
 {
@@ -250,14 +251,16 @@ void WlMockOnWrite(u32 reg, u32 width UNUSED, u32 val)
 		WlSet16(WL_REG_CLOCK_CTL, (u16)(val | WL_CLK_INT_STABLE));
 		return;
 	}
-	if (reg == WL_REG_NINTR_STATUS)
+	// Every write reaches the controller as a whole word
+	if ((reg & ~3U) == WL_REG_NINTR_STATUS)
 	{
-		WlSet16(WL_REG_NINTR_STATUS, (u16)(WlGet16(WL_REG_NINTR_STATUS) & ~val));
+		g_wlStatus &= ~WlMockRegs[WL_REG_NINTR_STATUS / 4U];
+		WlMockRegs[WL_REG_NINTR_STATUS / 4U] = g_wlStatus;
 		return;
 	}
-	if (reg == WL_REG_COMMAND)
+	if ((reg & ~3U) == WL_REG_TRANSFER_MODE)
 	{
-		u8 cmd = (u8)((val >> 8) & 0x3FU);
+		u8 cmd = (u8)((WlMockRegs[WL_REG_TRANSFER_MODE / 4U] >> 24) & 0x3FU);
 		u32 arg = WlMockRegs[WL_REG_ARGUMENT / 4U];
 		if (cmd == SDIO_CMD_SEND_OP_COND)
 			WlMockRegs[WL_REG_RESPONSE0 / 4U] = 0xA0200000U;
@@ -296,7 +299,8 @@ void WlMockOnWrite(u32 reg, u32 width UNUSED, u32 val)
 				memcpy(dma, g_wlFifo, n);
 			}
 		}
-		WlSet16(WL_REG_NINTR_STATUS, WL_NINTR_CMD_COMPLETE | WL_NINTR_XFER_COMPLETE);
+		g_wlStatus = WL_NINTR_CMD_COMPLETE | WL_NINTR_XFER_COMPLETE;
+		WlMockRegs[WL_REG_NINTR_STATUS / 4U] = g_wlStatus;
 	}
 }
 

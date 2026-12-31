@@ -29,6 +29,13 @@ static u8 MockCccr[0x20];
 static u8 MockFn1Regs[0x20];
 static u8 MockFifo[256];
 static u32 MockFifoLen;
+
+// What the two interrupt status registers really contain
+static u32 MockStatus;
+static u32 MockCommandCount;
+static bool MockTransferPending;
+static bool MockForceError;
+static bool MockLoseData;
 static s32 LastReplyResult;
 static u32 ReplyCount;
 static s32 NextQueueId;
@@ -47,6 +54,12 @@ static u16 GetReg16(u32 reg)
 	return (u16)((WlMockRegs[wordIdx] >> shift) & 0xFFFFU);
 }
 
+static void SetStatus(u32 bits)
+{
+	MockStatus |= bits;
+	WlMockRegs[WL_REG_NINTR_STATUS / 4U] = MockStatus;
+}
+
 void WlMockOnWrite(u32 reg, u32 width UNUSED, u32 val)
 {
 	if (reg == WL_REG_SOFTWARE_RESET && (val & WL_SW_RESET_ALL))
@@ -59,15 +72,23 @@ void WlMockOnWrite(u32 reg, u32 width UNUSED, u32 val)
 		SetReg16(WL_REG_CLOCK_CTL, (u16)(val | WL_CLK_INT_STABLE));
 		return;
 	}
-	if (reg == WL_REG_NINTR_STATUS)
+	// Every write reaches the controller as a whole word
+	if ((reg & ~3U) == WL_REG_NINTR_STATUS)
 	{
-		SetReg16(WL_REG_NINTR_STATUS, (u16)(GetReg16(WL_REG_NINTR_STATUS) & ~val));
+		MockStatus &= ~WlMockRegs[WL_REG_NINTR_STATUS / 4U];
+		WlMockRegs[WL_REG_NINTR_STATUS / 4U] = MockStatus;
 		return;
 	}
-	if (reg == WL_REG_COMMAND)
+	if ((reg & ~3U) == WL_REG_TRANSFER_MODE)
 	{
-		u8 cmd = (u8)((val >> 8) & 0x3FU);
+		u8 cmd = (u8)((WlMockRegs[WL_REG_TRANSFER_MODE / 4U] >> 24) & 0x3FU);
 		u32 arg = WlMockRegs[WL_REG_ARGUMENT / 4U];
+		MockCommandCount++;
+		if (MockForceError)
+		{
+			SetStatus(WL_NINTR_ERROR | (1U << 16));
+			return;
+		}
 		if (cmd == SDIO_CMD_SEND_OP_COND)
 		{
 			WlMockRegs[WL_REG_RESPONSE0 / 4U] = 0xA0200000U; // Ready, 2 I/O functions
@@ -109,7 +130,8 @@ void WlMockOnWrite(u32 reg, u32 width UNUSED, u32 val)
 				memcpy(dma, MockFifo, n);
 			}
 		}
-		SetReg16(WL_REG_NINTR_STATUS, WL_NINTR_CMD_COMPLETE | WL_NINTR_XFER_COMPLETE);
+		MockTransferPending = cmd == SDIO_CMD_IO_RW_EXT;
+		SetStatus(WL_NINTR_CMD_COMPLETE);
 	}
 }
 
@@ -130,14 +152,31 @@ s32 OSRegisterEventHandler(u8 device, s32 queueid UNUSED, void* message UNUSED)
 	return IPC_SUCCESS;
 }
 
+static bool IsInterruptActive(void)
+{
+	return (MockStatus & WlMockRegs[WL_REG_NINTR_SIGNAL_EN / 4U]) != 0;
+}
+
 s32 OSClearAndEnableSDInterrupt(u8 sdio)
 {
 	CHECK_EQUAL(sdio, 1U);
+
+	// The data ends after the command, while the driver waits
+	if (!IsInterruptActive() && MockTransferPending)
+	{
+		MockTransferPending = false;
+		SetStatus(MockLoseData ? WL_NINTR_ERROR | (1U << 20) : WL_NINTR_XFER_COMPLETE);
+	}
 	return IPC_SUCCESS;
 }
 
 s32 OSReceiveMessage(s32 queueid UNUSED, void* message, MessageQueueFlags flags UNUSED)
 {
+	// A driver that waits without an interrupt never wakes up
+	CHECK(IsInterruptActive());
+	if (!IsInterruptActive())
+		return IPC_EINVAL;
+
 	if (message != NULL)
 		*(void**)message = WL_MSG_IRQ;
 	return IPC_SUCCESS;
@@ -194,6 +233,11 @@ static void ResetEnv(void)
 	memset(MockFn1Regs, 0, sizeof(MockFn1Regs));
 	memset(MockFifo, 0, sizeof(MockFifo));
 	MockFifoLen = 0;
+	MockStatus = 0;
+	MockCommandCount = 0;
+	MockTransferPending = false;
+	MockForceError = false;
+	MockLoseData = false;
 
 	// BCM4318 Chip ID (0x4318 little-endian in Fn1 0x00/0x01)
 	MockFn1Regs[BCM_FN1_CHIPID_LO] = 0x18;
@@ -237,11 +281,13 @@ static void TestSdioInitRegAccessAndFrameLoopback(void)
 	CHECK_BYTES(mac, expMac, 6);
 
 	// CMD52 write & read back register
+	const u32 commandsBefore = MockCommandCount;
 	WlRegRequest wreq = { 1, 0x0A, 0x5E };
 	CHECK_EQUAL(SendIoctl(IOCTL_WL_WRITE_REG, &wreq, sizeof(wreq), NULL, 0), IPC_SUCCESS);
 	u32 rval = 0;
 	CHECK_EQUAL(SendIoctl(IOCTL_WL_READ_REG, &wreq, sizeof(wreq), &rval, sizeof(rval)), IPC_SUCCESS);
 	CHECK_EQUAL(rval, 0x5EU);
+	CHECK_EQUAL(MockCommandCount, commandsBefore + 2); // Every command ran once
 
 	// Assoc & status
 	WlAssocRequest assoc;
@@ -273,6 +319,7 @@ static void TestSdioInitRegAccessAndFrameLoopback(void)
 	msg.Request.Message.Ioctlv.MessageData = txVec;
 	WlProcessMessage(&State, &msg);
 	CHECK_EQUAL(LastReplyResult, 32);
+	CHECK(!MockTransferPending); // The driver waited for the data, not only for the command
 
 	IoctlvMessageData rxVec[1] = { { rxFrame, 32 } };
 	msg.Request.Message.Ioctlv.Ioctl = IOCTLV_WL_RECV_FRAME;
@@ -283,8 +330,20 @@ static void TestSdioInitRegAccessAndFrameLoopback(void)
 	CHECK_EQUAL(LastReplyResult, 32);
 	CHECK_BYTES(rxFrame, txFrame, 32);
 
+	// The command works, but the data does not arrive. That is noticed while the driver waits
+	MockLoseData = true;
+	WlProcessMessage(&State, &msg);
+	CHECK_EQUAL(LastReplyResult, IOS_EIO);
+	MockLoseData = false;
+
 	CHECK_EQUAL(SendIoctl(IOCTL_WL_DISASSOC, NULL, 0, NULL, 0), IPC_SUCCESS);
 	CHECK(!State.LinkUp);
+
+	// An error has its own interrupt, the command never completes
+	MockForceError = true;
+	CHECK_EQUAL(SendIoctl(IOCTL_WL_READ_REG, &wreq, sizeof(wreq), &rval, sizeof(rval)), IOS_EIO);
+	MockForceError = false;
+	CHECK_EQUAL(SendIoctl(IOCTL_WL_READ_REG, &wreq, sizeof(wreq), &rval, sizeof(rval)), IPC_SUCCESS);
 }
 
 int main(void)

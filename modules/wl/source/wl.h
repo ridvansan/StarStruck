@@ -47,7 +47,10 @@ extern u32 WlMockRegs[];
 #define WL_NINTR_CMD_COMPLETE  (1U << 0)
 #define WL_NINTR_XFER_COMPLETE (1U << 1)
 #define WL_NINTR_ERROR         (1U << 15)
+#define WL_EINTR_MASK          0xFFFF0000U // The error status, when it is read together with the normal one
 #define WL_SW_RESET_ALL        0x01U
+#define WL_SW_RESET_CMD        0x02U
+#define WL_SW_RESET_DATA       0x04U
 #define WL_CLK_INT_EN          (1U << 0)
 #define WL_CLK_INT_STABLE      (1U << 1)
 #define WL_CLK_SD_EN           (1U << 2)

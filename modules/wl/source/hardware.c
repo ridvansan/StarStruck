@@ -68,11 +68,38 @@ static void WlWrite8(u32 reg, u8 val)
 	WlMockOnWrite(reg, 1, val);
 }
 
+// Waits until all wanted interrupts were seen
+static s32 WlWaitForInterrupts(const WlState* state, u32 wantedMask)
+{
+	u32 seen = 0;
+
+	while (true)
+	{
+		// The normal and the error status share one word and are cleared by writing back what was read
+		const u32 status = WlRead32(WL_REG_NINTR_STATUS);
+		WlWrite32(WL_REG_NINTR_STATUS, status);
+		seen |= status;
+
+		if ((status & (WL_NINTR_ERROR | WL_EINTR_MASK)) != 0)
+		{
+			WlWrite8(WL_REG_SOFTWARE_RESET, WL_SW_RESET_CMD | WL_SW_RESET_DATA);
+			return IOS_EIO;
+		}
+		if ((seen & wantedMask) == wantedMask)
+			return IPC_SUCCESS;
+
+		void* msg = NULL;
+		OSClearAndEnableSDInterrupt(1);
+		if (OSReceiveMessage(state->IrqQueueId, &msg, 0) != IPC_SUCCESS)
+			return IOS_EIO;
+	}
+}
+
 static s32 WlExecCmd(WlState* state, u8 cmdIdx, u32 arg, bool hasData, bool isWrite, void* buf, u32 len, u32* resp0)
 {
-	WlWrite16(WL_REG_NINTR_STATUS, 0xFFFFU);
-	WlWrite16(WL_REG_EINTR_STATUS, 0xFFFFU);
+	WlWrite32(WL_REG_NINTR_STATUS, 0xFFFFFFFFU);
 
+	u32 mode = 0;
 	if (hasData && buf != NULL && len > 0)
 	{
 		if (isWrite)
@@ -87,30 +114,19 @@ static s32 WlExecCmd(WlState* state, u8 cmdIdx, u32 arg, bool hasData, bool isWr
 		WlWrite32(WL_REG_DMA_ADDR, OSVirtualToPhysical((u32)buf));
 		WlWrite16(WL_REG_BLOCK_SIZE, (u16)(len & 0x0FFFU));
 		WlWrite16(WL_REG_BLOCK_COUNT, 1U);
-		WlWrite16(WL_REG_TRANSFER_MODE, (u16)(WL_XFER_DMA_EN | (isWrite ? 0U : WL_XFER_READ)));
-	}
-	else
-	{
-		WlWrite16(WL_REG_TRANSFER_MODE, 0U);
+		mode = WL_XFER_DMA_EN | (isWrite ? 0U : WL_XFER_READ);
 	}
 
+	// The mode and the command share one word, and every write to it starts the command it contains. Writing the
+	// mode on its own would start the previous command again
 	WlWrite32(WL_REG_ARGUMENT, arg);
-	u16 cmdReg = (u16)((((u32)cmdIdx & 0x3FU) << 8) | WL_CMD_RESP_48 | (hasData ? WL_CMD_DATA_PRESENT : 0U));
-	WlWrite16(WL_REG_COMMAND, cmdReg);
+	const u32 command = (((u32)cmdIdx & 0x3FU) << 8) | WL_CMD_RESP_48 | (hasData ? WL_CMD_DATA_PRESENT : 0U);
+	WlWrite32(WL_REG_TRANSFER_MODE, (command << 16) | mode);
 
-	OSClearAndEnableSDInterrupt(1);
-	void* msg = NULL;
-	s32 waitRet = OSReceiveMessage(state->IrqQueueId, &msg, 0);
+	const s32 waitRet =
+	    WlWaitForInterrupts(state, WL_NINTR_CMD_COMPLETE | (hasData ? WL_NINTR_XFER_COMPLETE : 0U));
 	if (waitRet != IPC_SUCCESS)
-		return IOS_EIO;
-
-	u16 status = WlRead16(WL_REG_NINTR_STATUS);
-	WlWrite16(WL_REG_NINTR_STATUS, status);
-	if (status & WL_NINTR_ERROR)
-	{
-		WlWrite16(WL_REG_EINTR_STATUS, WlRead16(WL_REG_EINTR_STATUS));
-		return IOS_EIO;
-	}
+		return waitRet;
 
 	if (hasData && !isWrite && buf != NULL && len > 0)
 	{
@@ -177,7 +193,8 @@ s32 WlHardwareInit(WlState* state)
 	WlWrite8(WL_REG_TIMEOUT_CTL, 0x0EU);
 	WlWrite16(WL_REG_NINTR_STATUS_EN, 0xFFFFU);
 	WlWrite16(WL_REG_EINTR_STATUS_EN, 0xFFFFU);
-	WlWrite16(WL_REG_NINTR_SIGNAL_EN, WL_NINTR_CMD_COMPLETE | WL_NINTR_XFER_COMPLETE | WL_NINTR_ERROR);
+	WlWrite16(WL_REG_NINTR_SIGNAL_EN, WL_NINTR_CMD_COMPLETE | WL_NINTR_XFER_COMPLETE);
+	WlWrite16(WL_REG_EINTR_SIGNAL_EN, 0xFFFFU);
 
 	// 1. CMD5 (IO_SEND_OP_COND) to negotiate SDIO voltage & wake BCM4318
 	u32 ocr = 0;
